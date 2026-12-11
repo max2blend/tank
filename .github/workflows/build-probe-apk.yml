@@ -1,0 +1,58 @@
+name: Build TankProbe APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android-probe/**'
+      - '.github/workflows/build-probe-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build TankProbe Debug APK
+        working-directory: android-probe
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare TankProbe.apk
+        run: |
+          mkdir -p dist
+          cp android-probe/app/build/outputs/apk/debug/app-debug.apk dist/TankProbe.apk
+          ls -lh dist/TankProbe.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TankProbe-apk
+          path: dist/TankProbe.apk
+
+      - name: Publish TankProbe.apk to GitHub Release (probe-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view probe-latest >/dev/null 2>&1; then
+            gh release upload probe-latest dist/TankProbe.apk --clobber
+          else
+            gh release create probe-latest dist/TankProbe.apk \
+              --title "TankProbe APK (Layer 2)" \
+              --notes "Native probe APK cho 8849 Tank 3: trich xuat APK app May do khoang cach, chup cay UI Accessibility de ke thua chuc nang do co san, bat nut cung ben hong va do IMU goc."
+          fi

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_desc">Doc cay giao dien app May do khoang cach va bat ma nut cung ben hong 8849 Tank de ke thua chuc nang do laser.</string>
+    <style name="Theme.TankProbe" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#0B1017</item>
+        <item name="android:statusBarColor">#0B1017</item>
+        <item name="android:navigationBarColor">#0B1017</item>
+    </style>
+</resources>
