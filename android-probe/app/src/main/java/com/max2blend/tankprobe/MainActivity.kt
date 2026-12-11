@@ -38,8 +38,10 @@ class MainActivity : AppCompatActivity() {
     private var devProbeJson: JSONObject = JSONObject()
     private var imuResultJson: JSONObject? = null
     private lateinit var imuProbe: ImuProbe
+    private lateinit var directLaserTester: DirectLaserTester
 
     private lateinit var tvStatusHeader: TextView
+    private lateinit var tvDirectLaserLog: TextView
     private lateinit var tvCandidateInfo: TextView
     private lateinit var tvUiStats: TextView
     private lateinit var tvKeyImuLog: TextView
@@ -65,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         imuProbe = ImuProbe(this)
+        directLaserTester = DirectLaserTester(this)
         buildUi()
         registerOemKeyBroadcasts()
         ProbeStore.onUpdateListener = { runOnUiThread { refreshDynamicViews() } }
@@ -74,6 +77,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshDynamicViews()
+    }
+
+    override fun onPause() {
+        directLaserTester.safePowerOffIfActive()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -141,8 +149,8 @@ class MainActivity : AppCompatActivity() {
         rootScroll.addView(container)
 
         val title = TextView(this).apply {
-            text = "8849 TankProbe (Lop 2)"
-            textSize = 21f
+            text = "8849 TankProbe v1.1 (Lop 2 + Test Tang 1)"
+            textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F1F5F9"))
         }
@@ -154,6 +162,65 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(4), 0, dp(12))
         }
         container.addView(tvStatusHeader)
+
+        // Card 0: Direct Laser Hardware Test (AServiceManager)
+        val card0 = makeCard("0. TEST GOI NGAM LASER (AServiceManager)")
+        val hint0 = TextView(this).apply {
+            text = "Chot chan Tang 1: goi thang com.agui.server.AServiceManager (ioctl 550 + serial 0/1/2/7/5) khong can mo app hang. Neu tia do bat va ra so 0.000m -> lam chu 100% phan cung!"
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        card0.addView(hint0)
+
+        tvDirectLaserLog = makeMonoText()
+        card0.addView(tvDirectLaserLog)
+
+        val row0a = makeBtnRow()
+        row0a.addView(makeButton("Kiem tra Service", "#0EA5E9") {
+            directLaserTester.probeService { msg ->
+                runOnUiThread {
+                    refreshDynamicViews()
+                    toast(msg)
+                }
+            }
+        })
+        row0a.addView(makeButton("Bat tia do (Aim)", "#F59E0B") {
+            directLaserTester.aimLaser { msg ->
+                runOnUiThread {
+                    refreshDynamicViews()
+                    toast(msg)
+                }
+            }
+        })
+        card0.addView(row0a)
+
+        val row0b = makeBtnRow()
+        row0b.addView(makeButton("Ban do 1 phat (0.000m)", "#10B981") {
+            directLaserTester.measureOnce(
+                onProgress = { status ->
+                    runOnUiThread {
+                        tvDirectLaserLog.text = "$status\n${directLaserTester.summaryText()}"
+                    }
+                },
+                onDone = { msg ->
+                    runOnUiThread {
+                        refreshDynamicViews()
+                        toast(msg)
+                    }
+                }
+            )
+        })
+        row0b.addView(makeButton("Tat nguon Laser", "#EF4444") {
+            directLaserTester.powerOff { msg ->
+                runOnUiThread {
+                    refreshDynamicViews()
+                    toast(msg)
+                }
+            }
+        })
+        card0.addView(row0b)
+        container.addView(card0)
 
         // Card 1: Laser App Scanner & APK Extractor
         val card1 = makeCard("1. App May do khoang cach (Ke thua & Trich APK)")
@@ -326,8 +393,9 @@ class MainActivity : AppCompatActivity() {
         candidates.take(15).forEach { candArr.put(it.detailJson) }
 
         val root = JSONObject().apply {
-            put("schema", "tank-native-probe/1.0")
+            put("schema", "tank-native-probe/1.1")
             put("capturedAt", sdf.format(Date()))
+            put("directLaserTest", directLaserTester.toJson())
             put("device", JSONObject().apply {
                 put("manufacturer", Build.MANUFACTURER)
                 put("brand", Build.BRAND)
@@ -422,6 +490,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshDynamicViews() {
         val accState = if (ProbeStore.serviceConnected) "DA BAT" else "CHUA BAT"
         tvStatusHeader.text = "${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | Accessibility: $accState"
+        tvDirectLaserLog.text = directLaserTester.summaryText()
 
         val uiSb = StringBuilder()
         uiSb.appendLine("AccessibilityService: $accState | Target: ${ProbeStore.targetPackage ?: "Tat ca"}")

@@ -29,14 +29,27 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build TankProbe Debug APK
+      - name: Generate Release Keystore (V1+V2+V3)
+        working-directory: android-probe/app
+        run: |
+          keytool -genkeypair -v \
+            -keystore release.jks \
+            -storepass tankprobe123 \
+            -keypass tankprobe123 \
+            -alias tankprobe \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=TankProbe, OU=8849Tank, O=max2blend, L=Hanoi, C=VN"
+
+      - name: Build TankProbe Release APK
         working-directory: android-probe
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Prepare TankProbe.apk
         run: |
           mkdir -p dist
-          cp android-probe/app/build/outputs/apk/debug/app-debug.apk dist/TankProbe.apk
+          cp android-probe/app/build/outputs/apk/release/app-release.apk dist/TankProbe.apk
           ls -lh dist/TankProbe.apk
 
       - name: Upload APK artifact

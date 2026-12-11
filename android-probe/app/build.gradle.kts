@@ -10,9 +10,22 @@ android {
     defaultConfig {
         applicationId = "com.max2blend.tankprobe"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        targetSdk = 33
+        versionCode = 2
+        versionName = "1.1.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("TANK_KEYSTORE_PATH") ?: "release.jks"
+            storeFile = file(ksPath)
+            storePassword = System.getenv("TANK_KEYSTORE_PASS") ?: "tankprobe123"
+            keyAlias = System.getenv("TANK_KEY_ALIAS") ?: "tankprobe"
+            keyPassword = System.getenv("TANK_KEY_PASS") ?: "tankprobe123"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
@@ -21,7 +34,8 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
