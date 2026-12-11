@@ -149,7 +149,7 @@ class MainActivity : AppCompatActivity() {
         rootScroll.addView(container)
 
         val title = TextView(this).apply {
-            text = "8849 TankProbe v1.1 (Lop 2 + Test Tang 1)"
+            text = "8849 TankProbe v1.2 (HiddenAPI + AService)"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F1F5F9"))
@@ -164,9 +164,9 @@ class MainActivity : AppCompatActivity() {
         container.addView(tvStatusHeader)
 
         // Card 0: Direct Laser Hardware Test (AServiceManager)
-        val card0 = makeCard("0. TEST GOI NGAM LASER (AServiceManager)")
+        val card0 = makeCard("0. TEST GOI NGAM LASER (HiddenAPI + AService)")
         val hint0 = TextView(this).apply {
-            text = "Chot chan Tang 1: goi thang com.agui.server.AServiceManager (ioctl 550 + serial 0/1/2/7/5) khong can mo app hang. Neu tia do bat va ra so 0.000m -> lam chu 100% phan cung!"
+            text = "Chot chan Tang 1 (v1.2): da bat HiddenApiBypass + thu 3 duong bind (getSystemService Class/String + ServiceManager.getService('AService') + AIDL Stub)."
             textSize = 12.5f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, 0, 0, dp(8))
@@ -393,7 +393,7 @@ class MainActivity : AppCompatActivity() {
         candidates.take(15).forEach { candArr.put(it.detailJson) }
 
         val root = JSONObject().apply {
-            put("schema", "tank-native-probe/1.1")
+            put("schema", "tank-native-probe/1.2")
             put("capturedAt", sdf.format(Date()))
             put("directLaserTest", directLaserTester.toJson())
             put("device", JSONObject().apply {
