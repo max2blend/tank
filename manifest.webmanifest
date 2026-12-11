@@ -1,0 +1,10 @@
+{
+  "name": "8849 Tank Web Probe",
+  "short_name": "Tank Probe",
+  "description": "Cong cu do thong so cam bien IMU, WebGL, Camera, cam ung va nut cung tren dien thoai 8849 Tank.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1017",
+  "theme_color": "#0b1017",
+  "orientation": "portrait"
+}

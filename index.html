@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1017" />
+  <title>8849 Tank Web Probe</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="safeProbe" class="safe-probe" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-row">
+      <h1>8849 Tank Web Probe</h1>
+      <span class="badge" id="versionBadge">v1.0 - Lop 1</span>
+    </div>
+    <p class="subtitle">Do thong so thuc te tren Chrome cua 8849 Tank (IMU, WebGL, Camera, cam ung, nut cung) va xuat JSON.</p>
+    <div class="badge-row">
+      <span class="badge" id="pillHttps">HTTPS: ...</span>
+      <span class="badge" id="pillImu">IMU: chua do</span>
+      <span class="badge" id="pillGl">WebGL: chua do</span>
+      <span class="badge" id="pillCam">Camera: chua do</span>
+    </div>
+  </header>
+
+  <section class="card" id="secDevice">
+    <div class="card-head">
+      <h2><span class="step-num">1</span>Thiet bi &amp; Man hinh</h2>
+      <span class="badge ok" id="stDevice">Tu dong</span>
+    </div>
+    <p class="hint">Tu dong doc cau hinh trinh duyet, man hinh, safe-area va kha nang rung/BLE.</p>
+    <div class="btn-row">
+      <button type="button" id="btnRefreshDevice">Quet lai</button>
+      <button type="button" id="btnVibrate">Thu rung (30ms)</button>
+      <button type="button" id="btnFullscreen">Thu Fullscreen</button>
+    </div>
+    <div class="kv-grid" id="deviceGrid"></div>
+  </section>
+
+  <section class="card" id="secImu">
+    <div class="card-head">
+      <h2><span class="step-num">2</span>Cam bien IMU &amp; Hieu chuan truc</h2>
+      <span class="badge" id="stImu">Cho test</span>
+    </div>
+    <p class="hint">Bat IMU, chon tu the cam may, giu yen may roi bam ghi mau 5 giay de do do nhieu va truc trong luc.</p>
+    <label for="imuPosture" class="hint" style="display:block;margin-bottom:4px;">Tu the cam 8849 Tank khi ghi mau:</label>
+    <select id="imuPosture">
+      <option value="portrait_laser_forward">Dung doc (Portrait - tia laser chieu thang phia truoc)</option>
+      <option value="landscape_laser_left">Nam ngang (Landscape)</option>
+      <option value="flat_on_table">Dat phang ngua man hinh tren mat ban</option>
+    </select>
+    <div class="btn-row">
+      <button type="button" class="primary" id="btnStartImu">Bat dau doc IMU</button>
+      <button type="button" id="btnSampleImu" disabled>Ghi mau 5 giay (giu yen)</button>
+      <button type="button" id="btnStopImu" disabled>Dung IMU</button>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="imuProgress"></div></div>
+    <div class="meter-box">
+      <div class="kv-grid" id="imuLiveGrid"></div>
+      <div class="tilt-track">
+        <div class="tilt-center"></div>
+        <div class="tilt-dot" id="tiltDot"></div>
+      </div>
+      <div class="hint" id="imuHorizonInfo" style="margin:0;">Goc nghieng (beta): -- | He so chieu ngang cos(pitch): --</div>
+    </div>
+    <div class="log-box" id="imuSampleLog" style="margin-top:8px;">Chua co mau 5 giay.</div>
+  </section>
+
+  <section class="card" id="secWebgl">
+    <div class="card-head">
+      <h2><span class="step-num">3</span>WebGL / GPU Benchmark</h2>
+      <span class="badge" id="stGl">Cho test</span>
+    </div>
+    <p class="hint">Kiem tra kha nang dung 3D voi 3 muc luoi: 1.000, 3.000 va 5.000 tam giac (moi muc 2.5 giay).</p>
+    <canvas id="glCanvas" width="640" height="360"></canvas>
+    <div class="btn-row">
+      <button type="button" class="primary" id="btnRunGl">Chay Benchmark 3D</button>
+    </div>
+    <div class="kv-grid" id="glGrid"></div>
+  </section>
+
+  <section class="card" id="secCamera">
+    <div class="card-head">
+      <h2><span class="step-num">4</span>Camera sau &amp; Chup anh gan tuong</h2>
+      <span class="badge" id="stCam">Cho test</span>
+    </div>
+    <p class="hint">Kiem tra danh sach camera, do phan giai thuc te va do tre khi bam chup anh hien trang.</p>
+    <div class="cam-wrap">
+      <video id="camVideo" playsinline autoplay muted hidden></video>
+      <div class="cam-placeholder" id="camPlaceholder">Chua mo camera. Bam "Mo Camera sau" de test.</div>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="primary" id="btnStartCam">Mo Camera sau</button>
+      <button type="button" id="btnSnapCam" disabled>Chup thu (do do tre)</button>
+      <button type="button" id="btnStopCam" disabled>Tat Camera</button>
+    </div>
+    <div class="log-box" id="camLog">Chua quet camera.</div>
+  </section>
+
+  <section class="card" id="secInput">
+    <div class="card-head">
+      <h2><span class="step-num">5</span>Cam ung, Vuot canh &amp; Nut cung ben hong</h2>
+      <span class="badge" id="stInput">Cho test</span>
+    </div>
+    <p class="hint">Thu vuot tu mep trai sang phai trong khung duoi (bat/tat Ghim man hinh) va bam 2 nut cung ben hong + phim Am luong.</p>
+    <div class="btn-row">
+      <button type="button" id="btnLockPad">Bat Ghim man hinh (Lock Pan)</button>
+      <button type="button" id="btnFocusKey">Kich hoat bat phim cung</button>
+      <button type="button" id="btnClearInput">Xoa log</button>
+    </div>
+    <input type="text" id="keyTrap" readonly aria-label="Bo bat phim" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" />
+    <div class="touch-pad" id="touchPad">
+      <strong id="touchPadTitle">Vuot ngang (trai -> phai) va 2 ngon zoom tai day</strong>
+      <span class="hint" id="touchPadStatus" style="margin:6px 0 0;">Chua co cu chi nao</span>
+    </div>
+    <div class="log-box" id="inputLog">Chua ghi nhan su kien phim cung hoac vuot canh.</div>
+  </section>
+
+  <section class="card" id="secNative">
+    <div class="card-head">
+      <h2><span class="step-num">L2</span>Native Probe APK (Lop 2 - Sap phat hanh)</h2>
+      <span class="badge warn">Cho build APK</span>
+    </div>
+    <p class="hint">Chrome bi sandbox nen khong doc duoc cong laser /dev/tty* hay giao dien app "May do khoang cach". Sau khi xem xong JSON Lop 1, file <code>TankProbe.apk</code> se duoc dat tai ngay tai muc Releases cua repo nay de trich xuat APK goc va quet Accessibility khong can PC/ADB.</p>
+  </section>
+
+  <section class="card" id="secExport">
+    <div class="card-head">
+      <h2><span class="step-num">6</span>Xuat bao cao JSON</h2>
+      <span class="badge ok" id="stExport">San sang</span>
+    </div>
+    <div class="checklist" id="exportChecklist"></div>
+    <div class="btn-row">
+      <button type="button" class="primary" id="btnDownloadJson">Tai tank-web-probe.json</button>
+      <button type="button" class="ok" id="btnCopyJson">Copy JSON (1 cham)</button>
+      <button type="button" id="btnShareJson">Chia se (Zalo/Drive)</button>
+    </div>
+    <details>
+      <summary>Xem truoc noi dung JSON</summary>
+      <div class="log-box" id="jsonPreview" style="margin-top:8px;max-height:280px;"></div>
+    </details>
+  </section>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
