@@ -1,0 +1,9 @@
+{
+  "name": "TankSurvey - 8849 Tank 3",
+  "short_name": "TankSurvey",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0a0f16",
+  "theme_color": "#0a0f16",
+  "orientation": "portrait"
+}

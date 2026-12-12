@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TankSurvey</string>
+    <string name="a11y_service_label">TankSurvey - Laser Bridge (8849 Tank 3)</string>
+    <string name="a11y_service_desc">Tu dong bam nut BAT DAU DO va doc so do mm tu app May do khoang cach (com.agui.laserranging) ve man hinh ve 2D/3D cua TankSurvey.</string>
+</resources>

@@ -1,0 +1,79 @@
+name: Build TankSurvey APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'survey/**'
+      - 'android-survey/**'
+      - '.github/workflows/build-survey-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-survey-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bundle Offline Web Survey Assets into APK
+        run: |
+          rm -rf android-survey/app/src/main/assets/survey
+          mkdir -p android-survey/app/src/main/assets/survey
+          cp -r survey/* android-survey/app/src/main/assets/survey/
+          ls -la android-survey/app/src/main/assets/survey/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Release Keystore (V1+V2+V3)
+        working-directory: android-survey/app
+        run: |
+          keytool -genkeypair -v \
+            -keystore release.jks \
+            -storepass tanksurvey123 \
+            -keypass tanksurvey123 \
+            -alias tanksurvey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=TankSurvey, OU=8849Tank, O=max2blend, L=Hanoi, C=VN"
+
+      - name: Build TankSurvey Release APK
+        working-directory: android-survey
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare TankSurvey.apk
+        run: |
+          mkdir -p dist
+          cp android-survey/app/build/outputs/apk/release/app-release.apk dist/TankSurvey.apk
+          ls -lh dist/TankSurvey.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TankSurvey-apk
+          path: dist/TankSurvey.apk
+
+      - name: Publish TankSurvey.apk to GitHub Release (survey-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view survey-latest >/dev/null 2>&1; then
+            gh release upload survey-latest dist/TankSurvey.apk --clobber
+          else
+            gh release create survey-latest dist/TankSurvey.apk \
+              --title "TankSurvey v1.0 APK (8849 Tank 3)" \
+              --notes "App khao sat hien trang doc lap cho 8849 Tank 3: ve 2D/3D offline, ban laser 1 cham qua Laser Bridge (AccessibilityService), bu goc IMU 53Hz, chup anh gan tuong, xuat survey.json v1.7 va .dxf."
+          fi
