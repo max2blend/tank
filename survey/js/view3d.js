@@ -1,4 +1,4 @@
-/* TankSurvey Offline 3D Perspective Orbit Viewer (Zero CDN, 60 FPS on Mali-G610) */
+/* TankSurvey Offline 3D Perspective Orbit Viewer v1.1 (Light/Dark + Sloped Ceiling / Tapered Walls) */
 (function (global) {
   'use strict';
 
@@ -6,6 +6,7 @@
     const ctx = canvas.getContext('2d');
     const state = {
       project: null,
+      theme: 'light',
       yaw: 0.65,
       pitch: 0.58,
       dist: 9500,
@@ -55,19 +56,16 @@
     }
 
     function project(x, y, z, w, h) {
-      // Translate relative to target
       const rx = x - state.targetX;
       const ry = y - state.targetY;
       const rz = z - state.targetZ;
 
-      // Rotate around Z (yaw)
       const cy = Math.cos(state.yaw);
       const sy = Math.sin(state.yaw);
       const x1 = rx * cy - ry * sy;
       const y1 = rx * sy + ry * cy;
       const z1 = rz;
 
-      // Rotate around X (pitch)
       const cp = Math.cos(state.pitch);
       const sp = Math.sin(state.pitch);
       const y2 = y1 * cp - z1 * sp;
@@ -88,10 +86,16 @@
       const w = rect.width;
       const h = rect.height;
       if (!w || !h) return;
+      const isDark = state.theme === 'dark';
 
       const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, '#09111d');
-      grad.addColorStop(1, '#04070c');
+      if (isDark) {
+        grad.addColorStop(0, '#09111d');
+        grad.addColorStop(1, '#04070c');
+      } else {
+        grad.addColorStop(0, '#f1f5f9');
+        grad.addColorStop(1, '#e2e8f0');
+      }
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
@@ -99,7 +103,7 @@
       if (!p) return;
 
       // Floor grid
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(15, 23, 42, 0.08)';
       ctx.lineWidth = 1;
       const gMin = -2000, gMax = 8000, gStep = 1000;
       ctx.beginPath();
@@ -117,7 +121,7 @@
 
       const quads = [];
 
-      // Room floors
+      // Room floors & sloped ceilings
       const rooms = global.TankModel.computeRooms(p);
       for (const r of rooms) {
         const pts = r.node_ids.map((id) => global.TankModel.getNode(p, id)).filter(Boolean);
@@ -127,32 +131,64 @@
           quads.push({
             pts: projPts,
             depth: avgD + 500,
-            fill: 'rgba(14, 116, 144, 0.22)',
-            stroke: 'rgba(56, 189, 248, 0.35)'
+            fill: isDark ? 'rgba(14, 116, 144, 0.22)' : 'rgba(2, 132, 199, 0.14)',
+            stroke: isDark ? 'rgba(56, 189, 248, 0.35)' : 'rgba(2, 132, 199, 0.35)'
           });
+        }
+
+        // Draw translucent sloped ceiling roof plane if any vertex has custom/sloped height
+        const hasSloped = pts.some((pt) => pt.ceiling_mode && pt.ceiling_mode !== 'default' && typeof pt.ceiling_mm === 'number');
+        if (hasSloped) {
+          const ceilProj = pts.map((pt) => {
+            const hz = global.TankModel.getNodeCeilingMm(p, pt, p.default_wall_height_mm || 2800);
+            return project(pt.x, pt.y, hz, w, h);
+          });
+          if (ceilProj.every(Boolean)) {
+            const avgD = ceilProj.reduce((s, q) => s + q.depth, 0) / ceilProj.length;
+            quads.push({
+              pts: ceilProj,
+              depth: avgD - 30,
+              fill: isDark ? 'rgba(168, 85, 247, 0.18)' : 'rgba(124, 58, 237, 0.16)',
+              stroke: isDark ? '#c084fc' : '#7c3aed'
+            });
+          }
         }
       }
 
-      // Walls as 3D quads
+      // Walls as 3D quads (supports tapered / sloped top edge via node ceiling_mm)
       for (const wall of p.walls) {
         const ep = global.TankModel.wallEndpoints(p, wall);
         if (!ep) continue;
-        const wh = wall.height_mm || p.default_wall_height_mm || 2800;
+        const baseH = wall.height_mm || p.default_wall_height_mm || 2800;
+        const hA = global.TankModel.getNodeCeilingMm(p, ep.a, baseH);
+        const hB = global.TankModel.getNodeCeilingMm(p, ep.b, baseH);
+        const isSlopedWall = Math.abs(hA - hB) >= 10;
         const hasPhoto = p.photos.some((ph) => ph.wall_id === wall.id);
+
         const p1 = project(ep.a.x, ep.a.y, 0, w, h);
         const p2 = project(ep.b.x, ep.b.y, 0, w, h);
-        const p3 = project(ep.b.x, ep.b.y, wh, w, h);
-        const p4 = project(ep.a.x, ep.a.y, wh, w, h);
+        const p3 = project(ep.b.x, ep.b.y, hB, w, h);
+        const p4 = project(ep.a.x, ep.a.y, hA, w, h);
         if (p1 && p2 && p3 && p4) {
           const avgD = (p1.depth + p2.depth + p3.depth + p4.depth) / 4;
           const ang = Math.atan2(ep.b.y - ep.a.y, ep.b.x - ep.a.x);
-          const shade = Math.round(52 + Math.abs(Math.cos(ang + 0.6)) * 38);
-          quads.push({
-            pts: [p1, p2, p3, p4],
-            depth: avgD,
-            fill: hasPhoto ? `rgba(34, 197, 94, 0.45)` : `rgba(${shade}, ${shade + 22}, ${shade + 48}, 0.78)`,
-            stroke: hasPhoto ? '#4ade80' : '#94a3b8'
-          });
+          let fill, stroke;
+          if (hasPhoto) {
+            fill = isDark ? 'rgba(34, 197, 94, 0.45)' : 'rgba(22, 163, 74, 0.38)';
+            stroke = isDark ? '#4ade80' : '#15803d';
+          } else if (isSlopedWall) {
+            fill = isDark ? 'rgba(147, 51, 234, 0.42)' : 'rgba(124, 58, 237, 0.28)';
+            stroke = isDark ? '#d8b4fe' : '#6d28d9';
+          } else if (isDark) {
+            const shade = Math.round(52 + Math.abs(Math.cos(ang + 0.6)) * 38);
+            fill = `rgba(${shade}, ${shade + 22}, ${shade + 48}, 0.78)`;
+            stroke = '#94a3b8';
+          } else {
+            const shade = Math.round(195 + Math.abs(Math.cos(ang + 0.6)) * 38);
+            fill = `rgba(${shade - 10}, ${shade}, ${shade + 12}, 0.85)`;
+            stroke = '#334155';
+          }
+          quads.push({ pts: [p1, p2, p3, p4], depth: avgD, fill, stroke });
         }
 
         // Openings on wall
@@ -166,18 +202,21 @@
           const x2 = ep.a.x + (ep.b.x - ep.a.x) * t2;
           const y2 = ep.a.y + (ep.b.y - ep.a.y) * t2;
           const z1 = op.sill_mm || 0;
-          const z2 = z1 + (op.height_mm || 2100);
+          const maxTop1 = hA + (hB - hA) * t1;
+          const maxTop2 = hA + (hB - hA) * t2;
+          const z2a = Math.min(z1 + (op.height_mm || 2100), maxTop1);
+          const z2b = Math.min(z1 + (op.height_mm || 2100), maxTop2);
           const q1 = project(x1, y1, z1, w, h);
           const q2 = project(x2, y2, z1, w, h);
-          const q3 = project(x2, y2, z2, w, h);
-          const q4 = project(x1, y1, z2, w, h);
+          const q3 = project(x2, y2, z2b, w, h);
+          const q4 = project(x1, y1, z2a, w, h);
           if (q1 && q2 && q3 && q4) {
             const avgD = (q1.depth + q2.depth + q3.depth + q4.depth) / 4 - 20;
             quads.push({
               pts: [q1, q2, q3, q4],
               depth: avgD,
-              fill: op.type === 'door' ? 'rgba(245, 158, 11, 0.72)' : 'rgba(6, 182, 212, 0.65)',
-              stroke: '#f8fafc'
+              fill: op.type === 'door' ? 'rgba(245, 158, 11, 0.78)' : 'rgba(6, 182, 212, 0.70)',
+              stroke: isDark ? '#f8fafc' : '#0f172a'
             });
           }
         }
@@ -205,8 +244,8 @@
             quads.push({
               pts: [p1, p2, p3, p4],
               depth: (p1.depth + p2.depth + p3.depth + p4.depth) / 4,
-              fill: 'rgba(239, 68, 68, 0.75)',
-              stroke: '#fecaca'
+              fill: 'rgba(220, 38, 38, 0.72)',
+              stroke: isDark ? '#fecaca' : '#7f1d1d'
             });
           }
         }
@@ -273,6 +312,10 @@
       resize,
       render,
       resetCamera,
+      setTheme(theme) {
+        state.theme = theme === 'dark' ? 'dark' : 'light';
+        render();
+      },
       setProject(proj) {
         state.project = proj;
         resetCamera();

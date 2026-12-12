@@ -1,17 +1,24 @@
-/* TankSurvey Main Controller */
+/* TankSurvey Main Controller v1.1 (Field Light Default, 8-Way Compass + TurnAngle, Diagonal Solver, Auto-Close, Sloped Ceiling) */
 (function () {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const THEME_KEY = 'tanksurvey_theme_v1';
 
   let projects = [];
   let project = null;
   let undoStack = [];
   let activeTab = '2d';
+  let currentTheme = 'light';
   let extraBaseOffsetMm = 0; // 0 or 180 (Tank 3 body length)
   let pendingMultiShot = null; // { mode: 'min_scan'|'pythagoras', firstMm: number }
   let camStream = null;
   let torchOn = false;
+
+  // 1-Hand Slanted Wall Compass State
+  let compassDirDeg = 0;       // 0, 45, 90, 135, 180, 225, 270, 315
+  let turnAngleDeg = 0;        // -22 .. +22
+  let customHeadingDeg = null; // if user enters an explicit free angle (0..360)
 
   const canvas2d = window.TankCanvas2D.create($('canvas2d'), {
     onBeforeMutate: pushUndo,
@@ -19,8 +26,15 @@
       persistProject();
       updateRoomStats();
       updateExportSummary();
+      updateDockContext();
     },
-    onSelectionChange: renderInspector,
+    onSelectionChange: (sel) => {
+      renderInspector(sel);
+      updateDockContext();
+    },
+    onDiagPickChange: () => {
+      updateDockContext();
+    },
     onToast: showToast
   });
 
@@ -32,13 +46,49 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  function applyTheme(theme) {
+    currentTheme = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', currentTheme);
+    const meta = $('metaThemeColor');
+    if (meta) meta.setAttribute('content', currentTheme === 'dark' ? '#0a0f16' : '#f8fafc');
+    $('btnToggleTheme').textContent = currentTheme === 'dark' ? '☀️' : '🌙';
+    $('btnToggleTheme').title = currentTheme === 'dark' ? 'Chuyển sang giao diện Sáng công trường' : 'Chuyển sang giao diện Tối';
+    try { localStorage.setItem(THEME_KEY, currentTheme); } catch (_) {}
+    canvas2d.setTheme(currentTheme);
+    view3d.setTheme(currentTheme);
+  }
+
+  function getEffectiveHeadingDeg() {
+    if (typeof customHeadingDeg === 'number' && Number.isFinite(customHeadingDeg)) {
+      return window.TankModel.normalizeDeg360(customHeadingDeg);
+    }
+    return window.TankModel.normalizeDeg360(compassDirDeg + turnAngleDeg);
+  }
+
+  function syncCompassUI() {
+    const eff = getEffectiveHeadingDeg();
+    $('btnCustomHeading').textContent = eff.toFixed(1) + '°';
+    $('rngTurnAngle').value = String(turnAngleDeg);
+    $('turnOffsetText').textContent = customHeadingDeg !== null
+      ? 'Góc tự do'
+      : `Lệch: ${turnAngleDeg >= 0 ? '+' : ''}${turnAngleDeg.toFixed(1)}°`;
+
+    document.querySelectorAll('.cmp-btn[data-dir]').forEach((b) => {
+      const dir = parseFloat(b.dataset.dir);
+      b.classList.toggle('active', customHeadingDeg === null && dir === compassDirDeg);
+    });
+
+    canvas2d.setAimHeadingDeg(eff);
+    updateDockContext();
   }
 
   function pushUndo() {
     if (!project) return;
     undoStack.push(JSON.stringify(project));
-    if (undoStack.length > 30) undoStack.shift();
+    if (undoStack.length > 35) undoStack.shift();
   }
 
   function persistProject() {
@@ -65,26 +115,169 @@
   }
 
   function setActiveProject(p) {
-    project = p;
+    project = window.TankModel.ensureProjectIntegrity(p);
     undoStack = [];
-    window.TankModel.setActiveProjectId(p.id);
-    $('projectNameDisplay').textContent = p.name;
-    $('inpProjectName').value = p.name;
-    $('inpDefaultHeight').value = p.default_wall_height_mm || 2800;
-    $('inpDefaultThickness').value = p.default_wall_thickness_mm || 110;
-    canvas2d.setProject(p);
-    view3d.setProject(p);
+    window.TankModel.setActiveProjectId(project.id);
+    $('projectNameDisplay').textContent = project.name;
+    $('inpProjectName').value = project.name;
+    $('inpDefaultHeight').value = project.default_wall_height_mm || 2800;
+    $('inpDefaultThickness').value = project.default_wall_thickness_mm || 110;
+    canvas2d.setProject(project);
+    view3d.setProject(project);
     renderInspector(null);
     updateRoomStats();
     renderPhotos();
     updateExportSummary();
+    syncCompassUI();
   }
 
   function updateRoomStats() {
     if (!project) return;
     const rooms = window.TankModel.computeRooms(project);
     const totalArea = rooms.reduce((s, r) => s + r.area_m2, 0).toFixed(2);
-    $('roomStatsPill').textContent = `${project.walls.length} tường • ${totalArea} m²`;
+    const diagCount = (project.diagonals || []).length;
+    $('roomStatsPill').textContent = `${project.walls.length} tường • ${totalArea} m²` + (diagCount ? ` • ${diagCount} chéo` : '');
+  }
+
+  function updateDockContext() {
+    if (!project) return;
+    const txtEl = $('dockContextText');
+    const actEl = $('dockContextActions');
+    actEl.innerHTML = '';
+
+    const tool = canvas2d.state.tool;
+    const diags = project.diagonals || [];
+
+    if (tool === 'diagonal') {
+      if (canvas2d.state.diagPair) {
+        const nA = window.TankModel.getNode(project, canvas2d.state.diagPair.a);
+        const nB = window.TankModel.getNode(project, canvas2d.state.diagPair.b);
+        txtEl.textContent = `Đang đo ${nA ? nA.label : '?'}↔${nB ? nB.label : '?'}: bấm ĐO hoặc Nhập`;
+      } else if (canvas2d.state.diagPickA) {
+        const nA = window.TankModel.getNode(project, canvas2d.state.diagPickA);
+        txtEl.textContent = `Đã chọn ${nA ? nA.label : '?'} -> chạm đỉnh thứ 2`;
+      } else if (diags.length === 0) {
+        txtEl.textContent = 'Kiểm chéo: chạm 2 đỉnh (A, C...) rồi bấm ĐO';
+      } else {
+        txtEl.textContent = `${diags.length} đường chéo:`;
+      }
+
+      for (const d of diags) {
+        const nA = window.TankModel.getNode(project, d.a);
+        const nB = window.TankModel.getNode(project, d.b);
+        if (!nA || !nB) continue;
+        const delta = window.TankModel.diagonalDeltaMm(project, d);
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'diag-chip' + (Math.abs(delta) > 20 ? ' bad' : '');
+        chip.textContent = `${nA.label}↔${nB.label} ${d.measured_mm} Δ${delta >= 0 ? '+' : ''}${delta} ✕`;
+        chip.title = 'Chạm để xóa đường chéo này';
+        chip.onclick = () => {
+          pushUndo();
+          project.diagonals = project.diagonals.filter((x) => x.id !== d.id);
+          persistProject();
+          canvas2d.render();
+          updateRoomStats();
+          updateDockContext();
+          showToast(`Đã xóa đường chéo ${nA.label}↔${nB.label}`);
+        };
+        actEl.appendChild(chip);
+      }
+
+      if (diags.length > 0) {
+        const btnSolve = document.createElement('button');
+        btnSolve.type = 'button';
+        btnSolve.className = 'btn-xs primary';
+        btnSolve.textContent = 'Cân chỉnh';
+        btnSolve.onclick = runDiagonalSolver;
+        actEl.appendChild(btnSolve);
+      }
+      return;
+    }
+
+    if (tool === 'ceiling') {
+      const sel = canvas2d.state.selected;
+      if (sel && sel.type === 'node') {
+        const n = window.TankModel.getNode(project, sel.id);
+        txtEl.textContent = `Trần xéo đỉnh ${n ? n.label : ''}: hướng laser lên trần rồi bấm ĐO`;
+      } else {
+        txtEl.textContent = 'Trần xéo: chạm 1 đỉnh (A, B, C...) để đo cao độ trần';
+      }
+      return;
+    }
+
+    if (tool === 'select') {
+      txtEl.textContent = 'Chạm tường để sửa dài/góc • Kéo đỉnh để chỉnh tự do';
+      return;
+    }
+
+    // Default wall drawing context
+    const openChain = window.TankModel.findOpenWallChain(project);
+    if (openChain) {
+      const startN = openChain.nodes[0];
+      const endN = openChain.nodes[openChain.nodes.length - 1];
+      const gapMm = Math.round(Math.hypot(endN.x - startN.x, endN.y - startN.y));
+      txtEl.textContent = `Chuỗi hở ${openChain.walls.length} tường • Hở ${gapMm} mm`;
+      const btnClose = document.createElement('button');
+      btnClose.type = 'button';
+      btnClose.className = 'btn-xs ok';
+      btnClose.textContent = 'Khép kín';
+      btnClose.onclick = runAutoClose;
+      actEl.appendChild(btnClose);
+    } else if (project.closure_info && typeof project.closure_info.misclosure_mm === 'number') {
+      const ci = project.closure_info;
+      txtEl.textContent = `KHÉP KÍN · lệch ${ci.misclosure_mm} mm chia ${ci.edge_count} góc · max ${ci.max_rot_deg}°`;
+    } else {
+      txtEl.textContent = `Hướng ngắm ${getEffectiveHeadingDeg().toFixed(1)}° • Bấm ĐO dựng tường`;
+    }
+
+    if (diags.length > 0) {
+      const btnSolve = document.createElement('button');
+      btnSolve.type = 'button';
+      btnSolve.className = 'btn-xs primary';
+      btnSolve.textContent = `Cân chỉnh (${diags.length})`;
+      btnSolve.onclick = runDiagonalSolver;
+      actEl.appendChild(btnSolve);
+    }
+  }
+
+  function runDiagonalSolver() {
+    if (!project) return;
+    pushUndo();
+    const res = window.TankModel.solveDiagonals(project);
+    if (!res.ok) {
+      undoStack.pop();
+      showToast(res.reason || 'Không cân chỉnh được');
+      return;
+    }
+    persistProject();
+    canvas2d.render();
+    if (activeTab === '3d') view3d.render();
+    updateRoomStats();
+    updateExportSummary();
+    updateDockContext();
+    showToast(`Đã nắn tường xéo (${res.iterations} vòng): sai số chéo ≤ ${res.maxDiagErrMm} mm`);
+  }
+
+  function runAutoClose() {
+    if (!project) return;
+    pushUndo();
+    const res = window.TankModel.autoClosePolygon(project);
+    if (!res.ok) {
+      undoStack.pop();
+      showToast(res.reason || 'Chưa đủ tường hở để khép kín');
+      return;
+    }
+    canvas2d.state.chainNodeId = res.mergedIntoNodeId;
+    canvas2d.setSelected(null);
+    persistProject();
+    canvas2d.fitView();
+    if (activeTab === '3d') view3d.render();
+    renderInspector(null);
+    updateRoomStats();
+    updateExportSummary();
+    updateDockContext();
+    showToast(`KHÉP KÍN: lệch ${res.misclosureMm} mm chia ${res.edgeCount} góc (max ${res.maxRotDeg}°)`);
   }
 
   function updateExportSummary() {
@@ -92,11 +285,12 @@
     const rooms = window.TankModel.computeRooms(project);
     const totalArea = rooms.reduce((s, r) => s + r.area_m2, 0).toFixed(2);
     const totalLenM = (project.walls.reduce((s, w) => s + window.TankModel.wallLengthMm(project, w), 0) / 1000).toFixed(2);
+    const slopedCount = project.nodes.filter((n) => n.ceiling_mode && n.ceiling_mode !== 'default' && typeof n.ceiling_mm === 'number').length;
     $('exportSummaryGrid').innerHTML = `
       <div class="summary-item"><small>Số tường / Cửa</small><strong>${project.walls.length} / ${project.openings.length}</strong></div>
       <div class="summary-item"><small>Tổng diện tích</small><strong>${totalArea} m²</strong></div>
       <div class="summary-item"><small>Tổng dài tường</small><strong>${totalLenM} m</strong></div>
-      <div class="summary-item"><small>Ảnh hiện trạng</small><strong>${project.photos.length} ảnh</strong></div>
+      <div class="summary-item"><small>Chéo / Trần xéo</small><strong>${(project.diagonals || []).length} / ${slopedCount} đỉnh</strong></div>
     `;
   }
 
@@ -143,18 +337,80 @@
       return;
     }
 
+    if (sel.type === 'node') {
+      const node = window.TankModel.getNode(project, sel.id);
+      if (!node) { bar.classList.add('hidden'); return; }
+      const mode = node.ceiling_mode || 'default';
+      const curH = window.TankModel.getNodeCeilingMm(project, node, project.default_wall_height_mm || 2800);
+      $('inspectorTitle').textContent = `Đỉnh ${node.label || ''} (Trần xéo / Cao độ)`;
+      $('btnInspPhoto').classList.add('hidden');
+      $('btnInspDelete').classList.add('hidden');
+      fields.innerHTML = `
+        <label>Chế độ trần tại đỉnh
+          <select id="fNodeCeilMode">
+            <option value="default" ${mode === 'default' ? 'selected' : ''}>Mặc định phòng</option>
+            <option value="flat" ${mode === 'flat' ? 'selected' : ''}>Thẳng</option>
+            <option value="step" ${mode === 'step' ? 'selected' : ''}>Giật cấp</option>
+            <option value="slope" ${mode === 'slope' ? 'selected' : ''}>Xéo (mái nghiêng)</option>
+          </select>
+        </label>
+        <label>Cao độ trần (mm)
+          <input type="number" id="fNodeCeilMm" value="${curH}" min="300" max="15000" step="10" ${mode === 'default' ? 'disabled' : ''} />
+        </label>
+        <div class="inspector-span2 btn-row">
+          <button type="button" class="primary btn-xs" id="btnMeasureNodeCeil">🔴 Bắn laser đo trần đỉnh ${node.label}</button>
+        </div>
+      `;
+      $('fNodeCeilMode').onchange = (e) => {
+        pushUndo();
+        node.ceiling_mode = e.target.value;
+        if (node.ceiling_mode === 'default') {
+          node.ceiling_mm = null;
+        } else if (!node.ceiling_mm) {
+          node.ceiling_mm = project.default_wall_height_mm || 2800;
+        }
+        persistProject();
+        renderInspector(sel);
+        canvas2d.render();
+        if (activeTab === '3d') view3d.render();
+        updateExportSummary();
+      };
+      $('fNodeCeilMm').onchange = (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (v >= 300) {
+          pushUndo();
+          node.ceiling_mm = v;
+          if (node.ceiling_mode === 'default') node.ceiling_mode = 'slope';
+          persistProject();
+          canvas2d.render();
+          if (activeTab === '3d') view3d.render();
+          updateExportSummary();
+        }
+      };
+      $('btnMeasureNodeCeil').onclick = () => {
+        $('laserMeasureMode').value = 'ceiling';
+        triggerLaserAction();
+      };
+      bar.classList.remove('hidden');
+      return;
+    }
+
+    $('btnInspDelete').classList.remove('hidden');
+
     if (sel.type === 'wall') {
       const wall = project.walls.find((w) => w.id === sel.id);
       if (!wall) { bar.classList.add('hidden'); return; }
       const len = window.TankModel.wallLengthMm(project, wall);
-      $('inspectorTitle').textContent = `Tường ${wall.label || ''} (${len} mm)`;
+      const ang = window.TankModel.wallAngleDeg(project, wall);
+      $('inspectorTitle').textContent = `Tường ${wall.label || ''} (${len} mm • ${ang.toFixed(1)}°)`;
       $('photoTargetBadge').textContent = `Tường ${wall.label || wall.id}`;
       $('btnInspPhoto').classList.remove('hidden');
       fields.innerHTML = `
         <label>Chiều dài (mm)<input type="number" id="fWallLen" value="${len}" min="50" step="10" /></label>
+        <label>Góc tường (°)<input type="number" id="fWallAng" value="${ang}" step="0.5" /></label>
         <label>Cao trần (mm)<input type="number" id="fWallH" value="${wall.height_mm || 2800}" min="300" step="10" /></label>
         <label>Độ dày (mm)<input type="number" id="fWallT" value="${wall.thickness_mm || 110}" min="20" step="10" /></label>
-        <label>Độ cong sagitta (mm)<input type="number" id="fWallSag" value="${wall.sagitta_mm || 0}" step="20" /></label>
+        <label class="inspector-span2">Độ cong sagitta (mm, 0 = thẳng)<input type="number" id="fWallSag" value="${wall.sagitta_mm || 0}" step="20" /></label>
       `;
       $('fWallLen').onchange = (e) => {
         const v = parseInt(e.target.value, 10);
@@ -163,13 +419,26 @@
           window.TankModel.setWallLengthMm(project, wall.id, v);
           persistProject();
           canvas2d.render();
+          renderInspector(sel);
+          updateRoomStats();
+          updateExportSummary();
+        }
+      };
+      $('fWallAng').onchange = (e) => {
+        const v = parseFloat(e.target.value);
+        if (Number.isFinite(v)) {
+          pushUndo();
+          window.TankModel.setWallAngleDeg(project, wall.id, v);
+          persistProject();
+          canvas2d.render();
+          renderInspector(sel);
           updateRoomStats();
           updateExportSummary();
         }
       };
       $('fWallH').onchange = (e) => {
         const v = parseInt(e.target.value, 10);
-        if (v >= 300) { pushUndo(); wall.height_mm = v; persistProject(); }
+        if (v >= 300) { pushUndo(); wall.height_mm = v; persistProject(); if (activeTab === '3d') view3d.render(); }
       };
       $('fWallT').onchange = (e) => {
         const v = parseInt(e.target.value, 10);
@@ -259,7 +528,9 @@
       showToast(`Bù góc ${pitchDeg.toFixed(1)}°: ${adjustedRaw} -> ${finalMm} mm`);
     }
 
-    if (mode === 'ceiling') {
+    if (canvas2d.state.tool === 'diagonal' && canvas2d.state.diagPair) {
+      commitFinalDistanceMm(finalMm, 'diagonal');
+    } else if (mode === 'ceiling' || canvas2d.state.tool === 'ceiling') {
       commitFinalDistanceMm(finalMm, 'ceiling');
     } else {
       commitFinalDistanceMm(finalMm, 'wall');
@@ -270,10 +541,37 @@
     $('hudDistVal').innerHTML = `${(distMm / 1000).toFixed(3)} <small>m</small>`;
     if (!project || distMm < 20) return;
 
+    // 1. Diagonal measurement
+    if (targetKind === 'diagonal' && canvas2d.state.diagPair) {
+      const pair = canvas2d.state.diagPair;
+      pushUndo();
+      const res = window.TankModel.addOrUpdateDiagonal(project, pair.a, pair.b, distMm);
+      canvas2d.state.diagPair = null;
+      if (res) {
+        const nA = window.TankModel.getNode(project, pair.a);
+        const nB = window.TankModel.getNode(project, pair.b);
+        persistProject();
+        canvas2d.render();
+        updateRoomStats();
+        updateExportSummary();
+        updateDockContext();
+        showToast(`Chéo ${nA.label}↔${nB.label} = ${distMm} mm (lệch Δ${res.deltaMm >= 0 ? '+' : ''}${res.deltaMm} mm)`);
+      }
+      return;
+    }
+
+    // 2. Ceiling height (per-node sloped ceiling or wall / room default)
     if (targetKind === 'ceiling') {
       pushUndo();
       const sel = canvas2d.state.selected;
-      if (sel && sel.type === 'wall') {
+      if (sel && sel.type === 'node') {
+        const node = window.TankModel.getNode(project, sel.id);
+        if (node) {
+          node.ceiling_mm = distMm;
+          if (!node.ceiling_mode || node.ceiling_mode === 'default') node.ceiling_mode = 'slope';
+          showToast(`Trần xéo đỉnh ${node.label}: ${distMm} mm`);
+        }
+      } else if (sel && sel.type === 'wall') {
         const w = project.walls.find((x) => x.id === sel.id);
         if (w) w.height_mm = distMm;
         showToast(`Đã cập nhật chiều cao tường: ${distMm} mm`);
@@ -284,11 +582,14 @@
         showToast(`Đã cập nhật cao độ trần toàn phòng: ${distMm} mm`);
       }
       persistProject();
+      canvas2d.render();
       renderInspector(canvas2d.state.selected);
+      updateExportSummary();
       if (activeTab === '3d') view3d.render();
       return;
     }
 
+    // 3. Edit selected wall length (when in select mode or wall explicitly selected)
     const sel = canvas2d.state.selected;
     if (sel && sel.type === 'wall') {
       pushUndo();
@@ -298,35 +599,35 @@
       renderInspector(sel);
       updateRoomStats();
       updateExportSummary();
+      updateDockContext();
       showToast(`Đã gán chiều dài tường: ${distMm} mm`);
       return;
     }
 
-    // No wall selected -> append new wall from chainNodeId (or origin)
+    // 4. Append new wall along 8-way compass + turnAngle heading
     pushUndo();
     let startNode = canvas2d.state.chainNodeId ? window.TankModel.getNode(project, canvas2d.state.chainNodeId) : null;
     if (!startNode) {
-      startNode = { id: window.TankModel.uid('n'), x: 0, y: 0 };
+      startNode = { id: window.TankModel.uid('n'), x: 0, y: 0, ceiling_mode: 'default', ceiling_mm: null };
       project.nodes.push(startNode);
+      window.TankModel.ensureProjectIntegrity(project);
     }
-    // Use 90-degree clockwise turn from last wall if available, else +X
-    let heading = 0;
-    if (project.walls.length > 0) {
-      const lastW = project.walls[project.walls.length - 1];
-      heading = window.TankModel.wallAngleRad(project, lastW) + Math.PI / 2;
-    }
-    const tx = Math.round(startNode.x + Math.cos(heading) * distMm);
-    const ty = Math.round(startNode.y + Math.sin(heading) * distMm);
-    const res = window.TankModel.addWallSegment(project, startNode.id, tx, ty, 120);
+    const headingDeg = getEffectiveHeadingDeg();
+    const headingRad = (headingDeg * Math.PI) / 180;
+    const tx = Math.round(startNode.x + Math.cos(headingRad) * distMm);
+    const ty = Math.round(startNode.y + Math.sin(headingRad) * distMm);
+    const res = window.TankModel.addWallSegment(project, startNode.id, tx, ty, 120, distMm);
     if (res) {
       canvas2d.state.chainNodeId = res.endNode.id;
-      canvas2d.setSelected({ type: 'wall', id: res.wall.id });
+      // Keep selection cleared in wall chain mode so next laser shot continues immediately
+      canvas2d.setSelected(null);
+      renderInspector(null);
       persistProject();
-      renderInspector(canvas2d.state.selected);
       updateRoomStats();
       updateExportSummary();
+      updateDockContext();
       canvas2d.fitView();
-      showToast(`Đã dựng tường ${res.wall.label}: ${distMm} mm`);
+      showToast(`Tường ${res.wall.label}: ${distMm} mm @ ${headingDeg.toFixed(1)}°`);
     }
   }
 
@@ -335,21 +636,30 @@
     const res = window.TankBridge.triggerLaser('distance');
     if (res.started) {
       btn.classList.add('busy');
-      btn.textContent = '⏳ ĐANG ĐO...';
+      btn.textContent = '⏳ ĐANG ĐO';
       $('bridgeDot').className = 'brand-dot firing';
       showToast('Đang kích cụm laser 8849 Tank 3...');
       setTimeout(() => {
         btn.classList.remove('busy');
-        btn.textContent = '🔴 BẮN LASER';
+        btn.textContent = '🔴 ĐO';
         updateHwStatusUI();
       }, 8500);
     } else {
-      // Web mode -> open quick manual / simulator modal
       openManualModal();
     }
   }
 
   function openManualModal() {
+    const titleEl = $('manualModalTitle');
+    if (canvas2d.state.tool === 'diagonal' && canvas2d.state.diagPair) {
+      const nA = window.TankModel.getNode(project, canvas2d.state.diagPair.a);
+      const nB = window.TankModel.getNode(project, canvas2d.state.diagPair.b);
+      titleEl.textContent = `Nhập đường chéo ${nA ? nA.label : ''}↔${nB ? nB.label : ''}`;
+    } else if (canvas2d.state.tool === 'ceiling' || $('laserMeasureMode').value === 'ceiling') {
+      titleEl.textContent = 'Nhập cao độ trần (mm hoặc m)';
+    } else {
+      titleEl.textContent = `Nhập chiều dài tường @ ${getEffectiveHeadingDeg().toFixed(1)}°`;
+    }
     $('inpManualDist').value = '';
     $('manualModal').classList.remove('hidden');
     setTimeout(() => $('inpManualDist').focus(), 80);
@@ -359,6 +669,10 @@
     activeTab = tab;
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.view-pane').forEach((p) => p.classList.remove('active'));
+    const is2d = tab === '2d';
+    $('dockControls2d').classList.toggle('hidden', !is2d);
+    $('dockContextBar').classList.toggle('hidden', !is2d);
+
     if (tab === '2d') {
       $('pane2d').classList.add('active');
       canvas2d.resize();
@@ -484,7 +798,7 @@
       <div class="project-row ${p.id === project.id ? 'current' : ''}">
         <div class="project-row-info" data-open-proj="${p.id}">
           <strong>${p.name}</strong>
-          <small>${p.walls.length} tường • ${p.photos.length} ảnh</small>
+          <small>${p.walls.length} tường • ${(p.diagonals || []).length} chéo • ${p.photos.length} ảnh</small>
         </div>
         <button type="button" class="btn-xs danger" data-del-proj="${p.id}">Xóa</button>
       </div>
@@ -512,6 +826,11 @@
   }
 
   // Event Wiring
+  $('btnToggleTheme').onclick = () => {
+    applyTheme(currentTheme === 'light' ? 'dark' : 'light');
+    showToast(currentTheme === 'light' ? 'Giao diện Sáng công trường' : 'Giao diện Tối trong nhà');
+  };
+
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.onclick = () => switchTab(btn.dataset.tab);
   });
@@ -521,14 +840,71 @@
       document.querySelectorAll('.tool-btn[data-tool]').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       canvas2d.setTool(btn.dataset.tool);
+      if (btn.dataset.tool === 'diagonal') {
+        showToast('Chạm 2 đỉnh (A, C...) rồi bấm ĐO để đo đường chéo');
+      } else if (btn.dataset.tool === 'ceiling') {
+        showToast('Chạm 1 đỉnh để đặt cao độ trần xéo');
+      }
+      updateDockContext();
     };
   });
+
+  // Compass 8-way + TurnAngle (-22°..+22°) + Custom Heading
+  document.querySelectorAll('.cmp-btn[data-dir]').forEach((btn) => {
+    btn.onclick = () => {
+      compassDirDeg = parseFloat(btn.dataset.dir);
+      customHeadingDeg = null;
+      syncCompassUI();
+    };
+  });
+
+  $('btnCompassReset').onclick = () => {
+    turnAngleDeg = 0;
+    customHeadingDeg = null;
+    syncCompassUI();
+    showToast('Đã đặt góc lệch về 0.0°');
+  };
+
+  $('rngTurnAngle').oninput = (e) => {
+    turnAngleDeg = parseFloat(e.target.value) || 0;
+    customHeadingDeg = null;
+    syncCompassUI();
+  };
+
+  $('btnTurnMinus').onclick = () => {
+    turnAngleDeg = Math.max(-22, Math.round((turnAngleDeg - 1) * 10) / 10);
+    customHeadingDeg = null;
+    syncCompassUI();
+  };
+
+  $('btnTurnPlus').onclick = () => {
+    turnAngleDeg = Math.min(22, Math.round((turnAngleDeg + 1) * 10) / 10);
+    customHeadingDeg = null;
+    syncCompassUI();
+  };
+
+  $('btnCustomHeading').onclick = () => {
+    $('inpCustomHeading').value = String(getEffectiveHeadingDeg());
+    $('headingModal').classList.remove('hidden');
+    setTimeout(() => $('inpCustomHeading').focus(), 80);
+  };
+  $('btnHeadingCancel').onclick = () => $('headingModal').classList.add('hidden');
+  $('btnHeadingApply').onclick = () => {
+    const v = parseFloat($('inpCustomHeading').value);
+    if (!Number.isFinite(v)) { showToast('Nhập góc hợp lệ (0 - 360)'); return; }
+    customHeadingDeg = window.TankModel.normalizeDeg360(v);
+    $('headingModal').classList.add('hidden');
+    syncCompassUI();
+    showToast(`Đã đặt hướng tường xéo: ${customHeadingDeg.toFixed(1)}°`);
+  };
+
+  $('btnAutoCloseDock').onclick = runAutoClose;
 
   $('btnCycleSnap').onclick = () => {
     const next = canvas2d.state.snapDeg === 90 ? 45 : canvas2d.state.snapDeg === 45 ? 0 : 90;
     canvas2d.setSnapDeg(next);
     $('snapLabel').textContent = next === 0 ? 'Tự do' : next + '°';
-    showToast('Bắt góc: ' + (next === 0 ? 'Tự do' : next + '°'));
+    showToast('Bắt góc chạm tay: ' + (next === 0 ? 'Tự do' : next + '°'));
   };
 
   $('btnFit2d').onclick = () => canvas2d.fitView();
@@ -544,13 +920,14 @@
 
   $('btnUndo').onclick = () => {
     if (undoStack.length === 0) { showToast('Không còn bước hoàn tác'); return; }
-    const prev = JSON.parse(undoStack.pop());
+    const prev = window.TankModel.ensureProjectIntegrity(JSON.parse(undoStack.pop()));
     project = prev;
     persistProject();
     canvas2d.setProject(project);
     renderInspector(null);
     updateRoomStats();
     updateExportSummary();
+    updateDockContext();
     showToast('Đã hoàn tác');
   };
 
@@ -610,6 +987,7 @@
     canvas2d.render();
     updateRoomStats();
     updateExportSummary();
+    updateDockContext();
     showToast('Đã xóa đối tượng');
   };
 
@@ -672,16 +1050,35 @@
           throw new Error('Không đúng cấu trúc survey.json');
         }
         const imported = window.TankModel.createEmptyProject(parsed.project?.name || file.name.replace(/\.json$/i, ''));
-        imported.nodes = parsed.nodes.map((n) => ({ id: n.id, x: n.x_mm ?? n.x ?? 0, y: n.y_mm ?? n.y ?? 0 }));
+        const ceilingsMap = parsed.ceilings || {};
+        imported.nodes = parsed.nodes.map((n) => {
+          const cObj = ceilingsMap[n.id];
+          return {
+            id: n.id,
+            label: n.label || '',
+            x: n.x_mm ?? n.x ?? 0,
+            y: n.y_mm ?? n.y ?? 0,
+            ceiling_mode: n.ceiling_mode || (cObj ? cObj.mode : 'default') || 'default',
+            ceiling_mm: n.ceiling_mm ?? (cObj ? cObj.height_mm : null) ?? null
+          };
+        });
         imported.walls = parsed.walls.map((w) => ({
           id: w.id, a: w.a, b: w.b,
           thickness_mm: w.thickness_mm || 110,
           height_mm: w.height_mm || 2800,
           sagitta_mm: w.sagitta_mm || 0,
+          measured_mm: w.measured_mm || w.length_mm || undefined,
           label: w.label || ''
         }));
+        imported.diagonals = Array.isArray(parsed.diagonals) ? parsed.diagonals.map((d) => ({
+          id: d.id || window.TankModel.uid('d'),
+          a: d.a, b: d.b,
+          measured_mm: d.measured_mm
+        })) : [];
+        imported.closure_info = parsed.closure_info || null;
         imported.openings = Array.isArray(parsed.openings) ? parsed.openings : [];
         imported.columns = Array.isArray(parsed.columns) ? parsed.columns : [];
+        window.TankModel.ensureProjectIntegrity(imported);
         projects.unshift(imported);
         window.TankModel.saveAllProjects(projects);
         setActiveProject(imported);
@@ -712,6 +1109,8 @@
     project.walls = [];
     project.openings = [];
     project.columns = [];
+    project.diagonals = [];
+    project.closure_info = null;
     project.photos = [];
     persistProject();
     setActiveProject(project);
@@ -723,7 +1122,7 @@
   window.TankBridge.on('reading', (payload) => {
     const btn = $('btnFireLaser');
     btn.classList.remove('busy');
-    btn.textContent = '🔴 BẮN LASER';
+    btn.textContent = '🔴 ĐO';
     updateHwStatusUI();
     applyMeasuredDistanceMm(payload.distanceMm, payload);
   });
@@ -739,7 +1138,7 @@
     if (st.state === 'error' || st.state === 'timeout') {
       const btn = $('btnFireLaser');
       btn.classList.remove('busy');
-      btn.textContent = '🔴 BẮN LASER';
+      btn.textContent = '🔴 ĐO';
       if (st.message) showToast(st.message);
     }
   });
@@ -764,7 +1163,10 @@
     if (activeTab === '3d') view3d.resize();
   });
 
-  // Boot
+  // Boot (Light Field Theme default)
+  let savedTheme = 'light';
+  try { savedTheme = localStorage.getItem(THEME_KEY) || 'light'; } catch (_) {}
+  applyTheme(savedTheme);
   $('hudBaseOffset').textContent = 'Bù thêm: 0 mm';
   $('btnToggleBase').textContent = 'Mốc +0';
   loadInitialProject();

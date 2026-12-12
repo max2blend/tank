@@ -3,7 +3,7 @@
   "short_name": "TankSurvey",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#0a0f16",
-  "theme_color": "#0a0f16",
+  "background_color": "#f8fafc",
+  "theme_color": "#f8fafc",
   "orientation": "portrait"
 }
