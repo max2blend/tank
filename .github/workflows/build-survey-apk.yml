@@ -54,26 +54,63 @@ jobs:
         working-directory: android-survey
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Prepare TankSurvey.apk
+      - name: Extract App Version
+        id: ver
+        run: |
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android-survey/app/build.gradle.kts)
+          VCODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' android-survey/app/build.gradle.kts)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BUILD_TIME=$(TZ='Asia/Ho_Chi_Minh' date '+%Y-%m-%d %H:%M UTC+7')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "vcode=$VCODE" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_time=$BUILD_TIME" >> "$GITHUB_OUTPUT"
+          echo "Building TankSurvey v${VERSION} (versionCode=${VCODE}, commit=${SHORT_SHA})"
+
+      - name: Prepare TankSurvey APK files
         run: |
           mkdir -p dist
+          VERSION="${{ steps.ver.outputs.version }}"
+          cp android-survey/app/build/outputs/apk/release/app-release.apk "dist/TankSurvey-v${VERSION}.apk"
           cp android-survey/app/build/outputs/apk/release/app-release.apk dist/TankSurvey.apk
-          ls -lh dist/TankSurvey.apk
+          ls -lh dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TankSurvey-apk
-          path: dist/TankSurvey.apk
+          name: TankSurvey-v${{ steps.ver.outputs.version }}-apk
+          path: dist/*.apk
 
-      - name: Publish TankSurvey.apk to GitHub Release (survey-latest)
+      - name: Publish Versioned Release & Update survey-latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view survey-latest >/dev/null 2>&1; then
-            gh release upload survey-latest dist/TankSurvey.apk --clobber
+          VERSION="${{ steps.ver.outputs.version }}"
+          VCODE="${{ steps.ver.outputs.vcode }}"
+          SHORT_SHA="${{ steps.ver.outputs.short_sha }}"
+          BUILD_TIME="${{ steps.ver.outputs.build_time }}"
+          TAG="survey-v${VERSION}"
+          TITLE="TankSurvey v${VERSION} APK (8849 Tank 3)"
+          NOTES="Ban phat hanh **TankSurvey v${VERSION}** (versionCode ${VCODE}, commit \`${SHORT_SHA}\`, build luc ${BUILD_TIME}).
+
+          - File cai dat: \`TankSurvey-v${VERSION}.apk\` (khuyen nghi tai file co so phien ban nay de tranh nham ban cu trong thu muc Download).
+          - Da bao gom: Sensor Guard HUD 28px + tu dong bu IMU, Tri-Solver kiem tra 3 canh, LaserBridgeService \`exported=true\` cho Android 13 Accessibility, mo app đo laser truc tiep tu foreground Activity va doc de quy TextSwitcher/ScrollView.
+          - Luu y Android: go bo ban TankSurvey cu truoc khi cai moi neu khac chu ky."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+            gh release upload "$TAG" "dist/TankSurvey-v${VERSION}.apk" dist/TankSurvey.apk --clobber
           else
-            gh release create survey-latest dist/TankSurvey.apk \
-              --title "TankSurvey v1.0 APK (8849 Tank 3)" \
-              --notes "App khao sat hien trang doc lap cho 8849 Tank 3: ve 2D/3D offline, ban laser 1 cham qua Laser Bridge (AccessibilityService), bu goc IMU 53Hz, chup anh gan tuong, xuat survey.json v1.7 va .dxf."
+            gh release create "$TAG" "dist/TankSurvey-v${VERSION}.apk" dist/TankSurvey.apk \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi
+
+          if gh release view survey-latest >/dev/null 2>&1; then
+            gh release edit survey-latest --title "$TITLE" --notes "$NOTES"
+            gh release upload survey-latest "dist/TankSurvey-v${VERSION}.apk" dist/TankSurvey.apk --clobber
+          else
+            gh release create survey-latest "dist/TankSurvey-v${VERSION}.apk" dist/TankSurvey.apk \
+              --title "$TITLE" \
+              --notes "$NOTES"
           fi
