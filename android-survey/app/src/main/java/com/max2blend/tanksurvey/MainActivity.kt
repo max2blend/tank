@@ -210,6 +210,19 @@ class MainActivity : AppCompatActivity() {
                 val ok = LaserBridgeBus.requestMeasure(mode)
                 if (!ok) {
                     pushStatusToJs("error", "Laser Bridge chưa sẵn sàng.")
+                    return@runOnUiThread
+                }
+                // Launch com.agui.laserranging from foreground Activity to avoid Android 13 BAL blocks
+                val launchIntent = packageManager.getLaunchIntentForPackage(LaserBridgeService.AGUI_PKG)
+                if (launchIntent != null) {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    try {
+                        startActivity(launchIntent)
+                    } catch (e: Exception) {
+                        pushStatusToJs("error", "Không mở được app Máy đo khoảng cách: ${e.message}")
+                    }
+                } else {
+                    pushStatusToJs("error", "Không tìm thấy app Máy đo khoảng cách (com.agui.laserranging).")
                 }
             }
         }

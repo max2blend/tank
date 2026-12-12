@@ -722,6 +722,12 @@
 
   function triggerLaserAction() {
     const btn = $('btnFireLaser');
+    const st = window.TankBridge.state;
+    if (st.isNative && !st.a11yConnected) {
+      showToast('Chưa bật quyền TankSurvey - Laser Bridge trong Hỗ trợ tiếp cận (Accessibility).');
+      $('nativeA11yBanner').classList.remove('hidden');
+      return;
+    }
     const res = window.TankBridge.triggerLaser('distance');
     if (res.started) {
       btn.classList.add('busy');
@@ -732,8 +738,9 @@
         btn.classList.remove('busy');
         btn.textContent = '🔴 ĐO';
         updateHwStatusUI();
-      }, 8500);
+      }, 9000);
     } else {
+      showToast('Chế độ Web không gọi được laser phần cứng - mở nhập tay (cài TankSurvey.apk để bắn tia)');
       openManualModal();
     }
   }

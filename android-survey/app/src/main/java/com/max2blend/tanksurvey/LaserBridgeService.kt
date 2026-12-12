@@ -33,12 +33,49 @@ class LaserBridgeService : AccessibilityService() {
     private var baselineDistText = ""
     private var baselineHistoryText = ""
     private var clickedStartAtMs = 0L
+    private var startClickCount = 0
+    private var launchPollAttempts = 0
+    private var lastObservedDist = ""
 
     private val timeoutRunnable = Runnable {
         if (phase != Phase.IDLE) {
+            val stuckPhase = phase.name
             phase = Phase.IDLE
-            LaserBridgeBus.emitStatus("timeout", "Hết thời gian chờ số đo (8s). Hãy kiểm tra tia laser và thử lại.")
+            handler.removeCallbacks(launchPollRunnable)
+            handler.removeCallbacks(readingPollRunnable)
+            val detail = if (stuckPhase == "LAUNCHING") {
+                "Hết thời gian mở/tìm nút ĐO trong app Máy đo khoảng cách (8.5s)."
+            } else {
+                "Hết thời gian chờ số đo (8.5s, đọc gần nhất='$lastObservedDist'). Hãy kiểm tra tia laser và thử lại."
+            }
+            LaserBridgeBus.emitStatus("timeout", detail)
             bringTankSurveyToFront()
+        }
+    }
+
+    private val launchPollRunnable = object : Runnable {
+        override fun run() {
+            if (phase != Phase.LAUNCHING) return
+            launchPollAttempts++
+            tryClickStartIfLaunching()
+            if (phase == Phase.LAUNCHING && launchPollAttempts < 24) {
+                handler.postDelayed(this, 250L)
+            }
+        }
+    }
+
+    private val readingPollRunnable = object : Runnable {
+        override fun run() {
+            if (phase != Phase.WAITING_READING) return
+            checkNewReading()
+            if (phase == Phase.WAITING_READING) {
+                val elapsed = System.currentTimeMillis() - clickedStartAtMs
+                // If 1st tap only turned on red aim dot (no reading after 1.8s), click start once more
+                if (startClickCount == 1 && elapsed >= 1800L) {
+                    trySecondStartClick()
+                }
+                handler.postDelayed(this, 280L)
+            }
         }
     }
 
@@ -62,24 +99,20 @@ class LaserBridgeService : AccessibilityService() {
     private fun startMeasureSequence(mode: String) {
         handler.post {
             handler.removeCallbacks(timeoutRunnable)
+            handler.removeCallbacks(launchPollRunnable)
+            handler.removeCallbacks(readingPollRunnable)
             requestedMode = mode
             phase = Phase.LAUNCHING
             baselineDistText = ""
             baselineHistoryText = ""
+            lastObservedDist = ""
             clickedStartAtMs = 0L
+            startClickCount = 0
+            launchPollAttempts = 0
 
-            val launchIntent = packageManager.getLaunchIntentForPackage(AGUI_PKG)
-            if (launchIntent == null) {
-                phase = Phase.IDLE
-                LaserBridgeBus.emitStatus("error", "Không tìm thấy app Máy đo khoảng cách (com.agui.laserranging)")
-                return@post
-            }
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-            startActivity(launchIntent)
             handler.postDelayed(timeoutRunnable, 8500L)
-
-            // Also poll once after 350ms in case window was already warm and didn't fire state changed
-            handler.postDelayed({ tryClickStartIfLaunching() }, 350L)
+            // Poll every 250ms while com.agui.laserranging opens (warm or cold start)
+            handler.postDelayed(launchPollRunnable, 250L)
         }
     }
 
@@ -95,13 +128,55 @@ class LaserBridgeService : AccessibilityService() {
         }
     }
 
+    private fun getAguiRoot(): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        if (active != null && active.packageName?.toString() == AGUI_PKG) {
+            return active
+        }
+        active?.recycle()
+        for (w in windows) {
+            val r = w.root ?: continue
+            if (r.packageName?.toString() == AGUI_PKG) {
+                return r
+            }
+            r.recycle()
+        }
+        return null
+    }
+
+    private fun dismissWarningDialogIfPresent(root: AccessibilityNodeInfo): Boolean {
+        val okIds = listOf("android:id/button1", "$AGUI_PKG:id/ok_button", "$AGUI_PKG:id/confirm_button")
+        for (id in okIds) {
+            val btn = root.findAccessibilityNodeInfosByViewId(id).firstOrNull()
+            if (btn != null && clickNodeOrParent(btn)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (cur != null && depth < 4) {
+            if (cur.isClickable && cur.isEnabled) {
+                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            }
+            cur = cur.parent
+            depth++
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
     private fun tryClickStartIfLaunching() {
         if (phase != Phase.LAUNCHING) return
-        val root = rootInActiveWindow ?: return
+        val root = getAguiRoot() ?: return
         try {
-            if (root.packageName?.toString() != AGUI_PKG) return
+            if (dismissWarningDialogIfPresent(root)) {
+                return
+            }
 
-            // Ensure distance mode button if requested
+            // Ensure requested mode button if not default distance
             val modeId = when (requestedMode) {
                 "area" -> ID_MODE_AREA
                 "volume" -> ID_MODE_VOL
@@ -110,21 +185,34 @@ class LaserBridgeService : AccessibilityService() {
             }
             val modeNode = root.findAccessibilityNodeInfosByViewId(modeId).firstOrNull()
             if (modeNode != null && requestedMode != "distance") {
-                modeNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                clickNodeOrParent(modeNode)
             }
 
-            baselineDistText = readNodeText(root, ID_DIST_TEXT)
-            baselineHistoryText = readNodeText(root, ID_HISTORY)
+            baselineDistText = readNodeTextRecursive(root, ID_DIST_TEXT)
+            baselineHistoryText = readNodeTextRecursive(root, ID_HISTORY)
 
             val startBtn = root.findAccessibilityNodeInfosByViewId(ID_START_BTN).firstOrNull()
             if (startBtn != null) {
-                val ok = startBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val ok = clickNodeOrParent(startBtn)
                 if (ok) {
                     phase = Phase.WAITING_READING
+                    startClickCount = 1
                     clickedStartAtMs = System.currentTimeMillis()
-                    // Safety poll at 2.7s in case final text update didn't trigger event
-                    handler.postDelayed({ if (phase == Phase.WAITING_READING) checkNewReading() }, 2700L)
+                    handler.removeCallbacks(launchPollRunnable)
+                    handler.postDelayed(readingPollRunnable, 450L)
                 }
+            }
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun trySecondStartClick() {
+        val root = getAguiRoot() ?: return
+        try {
+            val startBtn = root.findAccessibilityNodeInfosByViewId(ID_START_BTN).firstOrNull()
+            if (startBtn != null && clickNodeOrParent(startBtn)) {
+                startClickCount = 2
             }
         } finally {
             root.recycle()
@@ -133,15 +221,14 @@ class LaserBridgeService : AccessibilityService() {
 
     private fun checkNewReading() {
         if (phase != Phase.WAITING_READING) return
-        // Ignore transient noise during first 450ms after clicking start
-        if (System.currentTimeMillis() - clickedStartAtMs < 450L) return
+        // Ignore transient noise during first 400ms after clicking start
+        if (System.currentTimeMillis() - clickedStartAtMs < 400L) return
 
-        val root = rootInActiveWindow ?: return
+        val root = getAguiRoot() ?: return
         try {
-            if (root.packageName?.toString() != AGUI_PKG) return
-
-            val curDist = readNodeText(root, ID_DIST_TEXT)
-            val curHist = readNodeText(root, ID_HISTORY)
+            val curDist = readNodeTextRecursive(root, ID_DIST_TEXT)
+            val curHist = readNodeTextRecursive(root, ID_HISTORY)
+            if (curDist.isNotEmpty()) lastObservedDist = curDist
 
             val distChanged = curDist.isNotEmpty() && curDist != baselineDistText && curDist != "0.000" && curDist != "0.000 m"
             val histChanged = curHist.isNotEmpty() && curHist != baselineHistoryText
@@ -151,6 +238,8 @@ class LaserBridgeService : AccessibilityService() {
                 if (parsedMm != null && parsedMm > 20) {
                     phase = Phase.IDLE
                     handler.removeCallbacks(timeoutRunnable)
+                    handler.removeCallbacks(launchPollRunnable)
+                    handler.removeCallbacks(readingPollRunnable)
                     LaserBridgeBus.emitReading(parsedMm, curDist.ifEmpty { curHist }, requestedMode)
                     handler.postDelayed({ bringTankSurveyToFront() }, 120L)
                 }
@@ -160,10 +249,23 @@ class LaserBridgeService : AccessibilityService() {
         }
     }
 
-    private fun readNodeText(root: AccessibilityNodeInfo, viewId: String): String {
+    private fun readNodeTextRecursive(root: AccessibilityNodeInfo, viewId: String): String {
         val list = root.findAccessibilityNodeInfosByViewId(viewId)
         if (list.isNullOrEmpty()) return ""
-        return list.firstOrNull()?.text?.toString()?.trim() ?: ""
+        val sb = StringBuilder()
+        fun collect(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            val t = n.text?.toString()?.trim()
+            if (!t.isNullOrEmpty()) {
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(t)
+            }
+            for (i in 0 until n.childCount) {
+                collect(n.getChild(i))
+            }
+        }
+        collect(list.firstOrNull())
+        return sb.toString().trim()
     }
 
     private fun parseMetersToMm(text: String): Int? {
