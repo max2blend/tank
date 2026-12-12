@@ -40,6 +40,26 @@
 
   const view3d = window.TankView3D.create($('canvas3d'));
 
+  function getActivePhase() {
+    if (canvas2d.state.tool === 'diagonal') return 'check';
+    if (canvas2d.state.tool === 'ceiling' || $('laserMeasureMode').value === 'ceiling') return 'ceiling';
+    return 'draw';
+  }
+
+  function updateSensorStrip() {
+    if (!window.TankSensorGuard) return;
+    window.TankSensorGuard.renderHudStrip(
+      {
+        bridgeEl: $('sgBridgeBadge'),
+        levelEl: $('sgAutoLevel'),
+        magEl: $('sgMagWarn')
+      },
+      window.TankBridge ? window.TankBridge.state : null,
+      getActivePhase(),
+      $('laserMeasureMode') ? $('laserMeasureMode').value : 'single'
+    );
+  }
+
   let toastTimer = null;
   function showToast(msg) {
     const el = $('toast');
@@ -147,8 +167,20 @@
 
     const tool = canvas2d.state.tool;
     const diags = project.diagonals || [];
+    const tri = (window.TankTriSolver && typeof window.TankTriSolver.analyze === 'function')
+      ? window.TankTriSolver.analyze(project)
+      : null;
+
+    function appendRigidityBadge() {
+      if (!tri || !tri.rigidity) return;
+      const b = document.createElement('span');
+      b.className = 'rigidity-badge ' + tri.rigidity.status;
+      b.textContent = tri.rigidity.badge;
+      actEl.appendChild(b);
+    }
 
     if (tool === 'diagonal') {
+      appendRigidityBadge();
       if (canvas2d.state.diagPair) {
         const nA = window.TankModel.getNode(project, canvas2d.state.diagPair.a);
         const nB = window.TankModel.getNode(project, canvas2d.state.diagPair.b);
@@ -156,10 +188,31 @@
       } else if (canvas2d.state.diagPickA) {
         const nA = window.TankModel.getNode(project, canvas2d.state.diagPickA);
         txtEl.textContent = `Đã chọn ${nA ? nA.label : '?'} -> chạm đỉnh thứ 2`;
+      } else if (tri && tri.rigidity.status === 'error') {
+        const suspects = (tri.rigidity.suspectEdges || []).map((s) => `${s.label}(P:${s.pitch_deg}° R:${s.roll_deg}°)`).join(', ');
+        txtEl.textContent = `Δ=${tri.rigidity.maxDelta_mm}mm >30mm • Bắn lại: ${suspects || 'cạnh nghi ngờ'}`;
       } else if (diags.length === 0) {
-        txtEl.textContent = 'Kiểm chéo: chạm 2 đỉnh (A, C...) rồi bấm ĐO';
+        txtEl.textContent = tri && tri.nextSuggestion
+          ? `Chạm 2 đỉnh (gợi ý ${tri.nextSuggestion.labelA}↔${tri.nextSuggestion.labelB})`
+          : 'Kiểm chéo: chạm 2 đỉnh (A, C...) rồi bấm ĐO';
       } else {
-        txtEl.textContent = `${diags.length} đường chéo:`;
+        txtEl.textContent = `${diags.length} chéo` + (tri && tri.rigidity.maxDelta_mm ? ` • Δmax ${tri.rigidity.maxDelta_mm}mm` : '');
+      }
+
+      if (tri && tri.nextSuggestion && !canvas2d.state.diagPair && !canvas2d.state.diagPickA) {
+        const sug = tri.nextSuggestion;
+        const btnSug = document.createElement('button');
+        btnSug.type = 'button';
+        btnSug.className = 'btn-xs';
+        btnSug.textContent = `Gợi ý ${sug.labelA}↔${sug.labelB}`;
+        btnSug.onclick = () => {
+          canvas2d.state.diagPair = { a: sug.a, b: sug.b };
+          canvas2d.state.diagPickA = null;
+          canvas2d.render();
+          updateDockContext();
+          showToast(`Đã chọn cặp gợi ý ${sug.labelA}↔${sug.labelB}. Bấm ĐO hoặc Nhập.`);
+        };
+        actEl.appendChild(btnSug);
       }
 
       for (const d of diags) {
@@ -169,7 +222,7 @@
         const delta = window.TankModel.diagonalDeltaMm(project, d);
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.className = 'diag-chip' + (Math.abs(delta) > 20 ? ' bad' : '');
+        chip.className = 'diag-chip' + (Math.abs(delta) > 15 ? ' bad' : '');
         chip.textContent = `${nA.label}↔${nB.label} ${d.measured_mm} Δ${delta >= 0 ? '+' : ''}${delta} ✕`;
         chip.title = 'Chạm để xóa đường chéo này';
         chip.onclick = () => {
@@ -184,7 +237,7 @@
         actEl.appendChild(chip);
       }
 
-      if (diags.length > 0) {
+      if (diags.length > 0 && (!tri || (tri.rigidity.status !== 'error' && tri.rigidity.status !== 'invalid'))) {
         const btnSolve = document.createElement('button');
         btnSolve.type = 'button';
         btnSolve.className = 'btn-xs primary';
@@ -207,11 +260,13 @@
     }
 
     if (tool === 'select') {
+      appendRigidityBadge();
       txtEl.textContent = 'Chạm tường để sửa dài/góc • Kéo đỉnh để chỉnh tự do';
       return;
     }
 
     // Default wall drawing context
+    appendRigidityBadge();
     const openChain = window.TankModel.findOpenWallChain(project);
     if (openChain) {
       const startN = openChain.nodes[0];
@@ -231,7 +286,7 @@
       txtEl.textContent = `Hướng ngắm ${getEffectiveHeadingDeg().toFixed(1)}° • Bấm ĐO dựng tường`;
     }
 
-    if (diags.length > 0) {
+    if (diags.length > 0 && (!tri || (tri.rigidity.status !== 'error' && tri.rigidity.status !== 'invalid'))) {
       const btnSolve = document.createElement('button');
       btnSolve.type = 'button';
       btnSolve.className = 'btn-xs primary';
@@ -244,10 +299,13 @@
   function runDiagonalSolver() {
     if (!project) return;
     pushUndo();
-    const res = window.TankModel.solveDiagonals(project);
+    const res = (window.TankTriSolver && typeof window.TankTriSolver.solveWeighted === 'function')
+      ? window.TankTriSolver.solveWeighted(project)
+      : window.TankModel.solveDiagonals(project);
     if (!res.ok) {
       undoStack.pop();
       showToast(res.reason || 'Không cân chỉnh được');
+      updateDockContext();
       return;
     }
     persistProject();
@@ -256,7 +314,8 @@
     updateRoomStats();
     updateExportSummary();
     updateDockContext();
-    showToast(`Đã nắn tường xéo (${res.iterations} vòng): sai số chéo ≤ ${res.maxDiagErrMm} mm`);
+    const badge = res.analysis && res.analysis.rigidity ? ` [${res.analysis.rigidity.badge}]` : '';
+    showToast(`Đã cân chỉnh 3 cạnh${badge}: sai số chéo ≤ ${res.maxDiagErrMm} mm`);
   }
 
   function runAutoClose() {
@@ -326,6 +385,7 @@
       <div class="kv-row"><span>Thước BLE dự phòng</span><strong>${st.bleConnected ? st.bleDeviceName : 'Chưa nối'}</strong></div>
       <div class="kv-row"><span>Phím cứng Tank 3</span><strong>Vol+ Bắn laser • Vol- Chụp ảnh</strong></div>
     `;
+    updateSensorStrip();
   }
 
   function renderInspector(sel) {
@@ -405,12 +465,17 @@
       $('inspectorTitle').textContent = `Tường ${wall.label || ''} (${len} mm • ${ang.toFixed(1)}°)`;
       $('photoTargetBadge').textContent = `Tường ${wall.label || wall.id}`;
       $('btnInspPhoto').classList.remove('hidden');
+      const sm = wall.sensorMeta;
+      const smHtml = sm
+        ? `<div class="inspector-span2 hint" style="margin:0;">Cảm biến: ${sm.raw_mm}→${sm.corrected_mm}mm • P:${sm.pitch_deg}° R:${sm.roll_deg}° [${sm.quality}]${sm.magInterference ? ' 🧭!' : ''}</div>`
+        : '';
       fields.innerHTML = `
         <label>Chiều dài (mm)<input type="number" id="fWallLen" value="${len}" min="50" step="10" /></label>
         <label>Góc tường (°)<input type="number" id="fWallAng" value="${ang}" step="0.5" /></label>
         <label>Cao trần (mm)<input type="number" id="fWallH" value="${wall.height_mm || 2800}" min="300" step="10" /></label>
         <label>Độ dày (mm)<input type="number" id="fWallT" value="${wall.thickness_mm || 110}" min="20" step="10" /></label>
         <label class="inspector-span2">Độ cong sagitta (mm, 0 = thẳng)<input type="number" id="fWallSag" value="${wall.sagitta_mm || 0}" step="20" /></label>
+        ${smHtml}
       `;
       $('fWallLen').onchange = (e) => {
         const v = parseInt(e.target.value, 10);
@@ -491,8 +556,11 @@
   function applyMeasuredDistanceMm(rawMm, meta) {
     if (!project || !rawMm || rawMm < 20) return;
     const mode = $('laserMeasureMode').value;
+    const isManual = Boolean(meta && meta.source === 'manual');
     const pitchDeg = (meta && typeof meta.pitchDeg === 'number') ? meta.pitchDeg : window.TankBridge.state.pitchDeg;
+    const rollDeg = (meta && typeof meta.rollDeg === 'number') ? meta.rollDeg : window.TankBridge.state.rollDeg;
     const adjustedRaw = Math.round(rawMm + extraBaseOffsetMm);
+    const activePhase = getActivePhase();
 
     // Multi-shot modes (Min Scan / Pythagoras 2-point)
     if (mode === 'min_scan' || mode === 'pythagoras') {
@@ -516,36 +584,48 @@
         resultMm = Math.round(Math.sqrt(Math.max(0, hyp * hyp - base * base)));
         showToast(`Pythagoras = ${resultMm} mm (huyền ${hyp}, đáy ${base})`);
       }
-      commitFinalDistanceMm(resultMm, 'wall');
+      const shotMulti = window.TankSensorGuard
+        ? window.TankSensorGuard.evaluateShot(resultMm, { activePhase, measureMode: mode, isManual, pitchDeg, rollDeg })
+        : { correctedMm: resultMm, sensorMeta: null };
+      commitFinalDistanceMm(shotMulti.correctedMm, activePhase === 'check' ? 'diagonal' : activePhase === 'ceiling' ? 'ceiling' : 'wall', shotMulti.sensorMeta);
       return;
     }
 
     pendingMultiShot = null;
-    let finalMm = adjustedRaw;
-    if (mode === 'tilt_horiz') {
-      const cosVal = Math.max(0.1, Math.abs(Math.cos((pitchDeg * Math.PI) / 180)));
-      finalMm = Math.round(adjustedRaw * cosVal);
-      showToast(`Bù góc ${pitchDeg.toFixed(1)}°: ${adjustedRaw} -> ${finalMm} mm`);
+    const shot = window.TankSensorGuard
+      ? window.TankSensorGuard.evaluateShot(adjustedRaw, { activePhase, measureMode: mode, isManual, pitchDeg, rollDeg })
+      : { correctedMm: adjustedRaw, sensorMeta: null };
+    const finalMm = shot.correctedMm;
+
+    if (!isManual && finalMm !== adjustedRaw) {
+      showToast(`Bù nghiêng P:${pitchDeg.toFixed(1)}°: ${adjustedRaw} → ${finalMm} mm [${shot.sensorMeta ? shot.sensorMeta.quality : 'ok'}]`);
     }
 
     if (canvas2d.state.tool === 'diagonal' && canvas2d.state.diagPair) {
-      commitFinalDistanceMm(finalMm, 'diagonal');
+      commitFinalDistanceMm(finalMm, 'diagonal', shot.sensorMeta);
     } else if (mode === 'ceiling' || canvas2d.state.tool === 'ceiling') {
-      commitFinalDistanceMm(finalMm, 'ceiling');
+      commitFinalDistanceMm(finalMm, 'ceiling', shot.sensorMeta);
     } else {
-      commitFinalDistanceMm(finalMm, 'wall');
+      commitFinalDistanceMm(finalMm, 'wall', shot.sensorMeta);
     }
   }
 
-  function commitFinalDistanceMm(distMm, targetKind) {
+  function commitFinalDistanceMm(distMm, targetKind, sensorMeta) {
     $('hudDistVal').innerHTML = `${(distMm / 1000).toFixed(3)} <small>m</small>`;
     if (!project || distMm < 20) return;
 
-    // 1. Diagonal measurement
+    // 1. Diagonal measurement (with 3-Edge Triangle Inequality Guard)
     if (targetKind === 'diagonal' && canvas2d.state.diagPair) {
       const pair = canvas2d.state.diagPair;
+      if (window.TankTriSolver && typeof window.TankTriSolver.validateNewDiagonal === 'function') {
+        const chk = window.TankTriSolver.validateNewDiagonal(project, pair.a, pair.b, distMm);
+        if (!chk.valid) {
+          showToast(chk.reason || 'TAM GIÁC BẤT HỢP LỆ (a+b ≤ c) — hãy bắn lại!');
+          return;
+        }
+      }
       pushUndo();
-      const res = window.TankModel.addOrUpdateDiagonal(project, pair.a, pair.b, distMm);
+      const res = window.TankModel.addOrUpdateDiagonal(project, pair.a, pair.b, distMm, sensorMeta);
       canvas2d.state.diagPair = null;
       if (res) {
         const nA = window.TankModel.getNode(project, pair.a);
@@ -555,7 +635,14 @@
         updateRoomStats();
         updateExportSummary();
         updateDockContext();
-        showToast(`Chéo ${nA.label}↔${nB.label} = ${distMm} mm (lệch Δ${res.deltaMm >= 0 ? '+' : ''}${res.deltaMm} mm)`);
+        const tri = window.TankTriSolver ? window.TankTriSolver.analyze(project) : null;
+        if (tri && tri.rigidity.status === 'error') {
+          const top = (tri.rigidity.suspectEdges || []).map((s) => s.label).join(', ');
+          showToast(`SAI SỐ LỚN (Δ=${tri.rigidity.maxDelta_mm}mm) — bắn lại: ${top}`);
+        } else {
+          const badge = tri ? ` [${tri.rigidity.badge}]` : '';
+          showToast(`Chéo ${nA.label}↔${nB.label} = ${distMm} mm (Δ${res.deltaMm >= 0 ? '+' : ''}${res.deltaMm} mm)${badge}`);
+        }
       }
       return;
     }
@@ -594,6 +681,8 @@
     if (sel && sel.type === 'wall') {
       pushUndo();
       window.TankModel.setWallLengthMm(project, sel.id, distMm);
+      const wObj = project.walls.find((x) => x.id === sel.id);
+      if (wObj && sensorMeta) wObj.sensorMeta = sensorMeta;
       persistProject();
       canvas2d.render();
       renderInspector(sel);
@@ -616,7 +705,7 @@
     const headingRad = (headingDeg * Math.PI) / 180;
     const tx = Math.round(startNode.x + Math.cos(headingRad) * distMm);
     const ty = Math.round(startNode.y + Math.sin(headingRad) * distMm);
-    const res = window.TankModel.addWallSegment(project, startNode.id, tx, ty, 120, distMm);
+    const res = window.TankModel.addWallSegment(project, startNode.id, tx, ty, 120, distMm, sensorMeta);
     if (res) {
       canvas2d.state.chainNodeId = res.endNode.id;
       // Keep selection cleared in wall chain mode so next laser shot continues immediately
@@ -846,8 +935,14 @@
         showToast('Chạm 1 đỉnh để đặt cao độ trần xéo');
       }
       updateDockContext();
+      updateSensorStrip();
     };
   });
+
+  $('laserMeasureMode').onchange = () => updateSensorStrip();
+  if ($('sgMagWarn')) {
+    $('sgMagWarn').onclick = () => showToast('Nhiễu từ trường - ưu tiên khóa góc bằng đường chéo 3 cạnh');
+  }
 
   // Compass 8-way + TurnAngle (-22°..+22°) + Custom Heading
   document.querySelectorAll('.cmp-btn[data-dir]').forEach((btn) => {
@@ -1062,19 +1157,27 @@
             ceiling_mm: n.ceiling_mm ?? (cObj ? cObj.height_mm : null) ?? null
           };
         });
-        imported.walls = parsed.walls.map((w) => ({
-          id: w.id, a: w.a, b: w.b,
-          thickness_mm: w.thickness_mm || 110,
-          height_mm: w.height_mm || 2800,
-          sagitta_mm: w.sagitta_mm || 0,
-          measured_mm: w.measured_mm || w.length_mm || undefined,
-          label: w.label || ''
-        }));
-        imported.diagonals = Array.isArray(parsed.diagonals) ? parsed.diagonals.map((d) => ({
-          id: d.id || window.TankModel.uid('d'),
-          a: d.a, b: d.b,
-          measured_mm: d.measured_mm
-        })) : [];
+        imported.walls = parsed.walls.map((w) => {
+          const item = {
+            id: w.id, a: w.a, b: w.b,
+            thickness_mm: w.thickness_mm || 110,
+            height_mm: w.height_mm || 2800,
+            sagitta_mm: w.sagitta_mm || 0,
+            measured_mm: w.measured_mm || w.length_mm || undefined,
+            label: w.label || ''
+          };
+          if (w.sensorMeta) item.sensorMeta = w.sensorMeta;
+          return item;
+        });
+        imported.diagonals = Array.isArray(parsed.diagonals) ? parsed.diagonals.map((d) => {
+          const item = {
+            id: d.id || window.TankModel.uid('d'),
+            a: d.a, b: d.b,
+            measured_mm: d.measured_mm
+          };
+          if (d.sensorMeta) item.sensorMeta = d.sensorMeta;
+          return item;
+        }) : [];
         imported.closure_info = parsed.closure_info || null;
         imported.openings = Array.isArray(parsed.openings) ? parsed.openings : [];
         imported.columns = Array.isArray(parsed.columns) ? parsed.columns : [];
@@ -1131,7 +1234,19 @@
     const cosVal = Math.abs(Math.cos((st.pitchDeg * Math.PI) / 180));
     $('hudImuPitch').textContent = `Nghiêng: ${st.pitchDeg.toFixed(1)}°`;
     $('hudCosFactor').textContent = `cos: ${cosVal.toFixed(3)}`;
+    if (window.TankSensorGuard) {
+      window.TankSensorGuard.pushSample({
+        pitchDeg: st.pitchDeg,
+        rollDeg: st.rollDeg,
+        yawDeg: st.yawDeg
+      });
+    }
+    updateSensorStrip();
   });
+
+  if (window.TankSensorGuard && typeof window.TankSensorGuard.onUpdate === 'function') {
+    window.TankSensorGuard.onUpdate(updateSensorStrip);
+  }
 
   window.TankBridge.on('status', (st) => {
     updateHwStatusUI();

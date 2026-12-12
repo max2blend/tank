@@ -190,7 +190,7 @@
     return indexToNodeLabel(idx);
   }
 
-  function addWallSegment(project, fromNodeId, toX, toY, snapRadiusMm, explicitMeasuredMm) {
+  function addWallSegment(project, fromNodeId, toX, toY, snapRadiusMm, explicitMeasuredMm, sensorMeta) {
     ensureProjectIntegrity(project);
     const a = getNode(project, fromNodeId);
     if (!a) return null;
@@ -218,6 +218,7 @@
       label: 'T' + (project.walls.length + 1),
       measured_mm: (typeof explicitMeasuredMm === 'number' && explicitMeasuredMm >= 20) ? Math.round(explicitMeasuredMm) : geomLen
     };
+    if (sensorMeta) wall.sensorMeta = sensorMeta;
     project.walls.push(wall);
     project.updated_at = new Date().toISOString();
     return { wall, endNode: b };
@@ -236,7 +237,7 @@
     return Math.round(cur - (diag.measured_mm || 0));
   }
 
-  function addOrUpdateDiagonal(project, nodeIdA, nodeIdB, measuredMm) {
+  function addOrUpdateDiagonal(project, nodeIdA, nodeIdB, measuredMm, sensorMeta) {
     ensureProjectIntegrity(project);
     if (!nodeIdA || !nodeIdB || nodeIdA === nodeIdB || !measuredMm || measuredMm < 20) return null;
     const existing = project.diagonals.find((d) =>
@@ -245,8 +246,10 @@
     let diag = existing;
     if (diag) {
       diag.measured_mm = Math.round(measuredMm);
+      if (sensorMeta) diag.sensorMeta = sensorMeta;
     } else {
       diag = { id: uid('d'), a: nodeIdA, b: nodeIdB, measured_mm: Math.round(measuredMm) };
+      if (sensorMeta) diag.sensorMeta = sensorMeta;
       project.diagonals.push(diag);
     }
     project.updated_at = new Date().toISOString();

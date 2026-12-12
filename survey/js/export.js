@@ -5,6 +5,14 @@
   function buildSurveyJsonV17(project) {
     global.TankModel.ensureProjectIntegrity(project);
     const rooms = global.TankModel.computeRooms(project);
+    const triAnalysis = (global.TankTriSolver && typeof global.TankTriSolver.analyze === 'function')
+      ? global.TankTriSolver.analyze(project)
+      : null;
+    const diagInfoById = new Map();
+    if (triAnalysis && Array.isArray(triAnalysis.diagonalsInfo)) {
+      for (const di of triAnalysis.diagonalsInfo) diagInfoById.set(di.id, di);
+    }
+
     const ceilingsMap = {};
     for (const n of project.nodes) {
       if (n.ceiling_mode && n.ceiling_mode !== 'default' && typeof n.ceiling_mm === 'number') {
@@ -29,11 +37,13 @@
         note: p.note || '',
         data_url: p.dataUrl
       }));
-      return {
+      const item = {
         id: w.id,
         label: w.label || '',
         a: w.a,
         b: w.b,
+        from: ep ? (ep.a.label || w.a) : w.a,
+        to: ep ? (ep.b.label || w.b) : w.b,
         start_mm: ep ? { x: ep.a.x, y: ep.a.y } : null,
         end_mm: ep ? { x: ep.b.x, y: ep.b.y } : null,
         length_mm: len,
@@ -47,20 +57,53 @@
         openings: wallOpenings,
         photos: wallPhotos
       };
+      if (w.sensorMeta) item.sensorMeta = w.sensorMeta;
+      return item;
     });
 
-    const diagonalsExport = (project.diagonals || []).map((d) => ({
-      id: d.id,
-      a: d.a,
-      b: d.b,
-      measured_mm: d.measured_mm,
-      current_mm: global.TankModel.diagonalCurrentMm(project, d),
-      delta_mm: global.TankModel.diagonalDeltaMm(project, d)
-    }));
+    const diagonalsExport = (project.diagonals || []).map((d) => {
+      const info = diagInfoById.get(d.id);
+      const nA = global.TankModel.getNode(project, d.a);
+      const nB = global.TankModel.getNode(project, d.b);
+      const curMm = global.TankModel.diagonalCurrentMm(project, d);
+      const item = {
+        id: d.id,
+        a: d.a,
+        b: d.b,
+        from: nA ? (nA.label || d.a) : d.a,
+        to: nB ? (nB.label || d.b) : d.b,
+        measured_mm: d.measured_mm,
+        current_mm: curMm,
+        solved_mm: info && typeof info.solved_mm === 'number' ? info.solved_mm : curMm,
+        delta_mm: info ? info.delta_mm : global.TankModel.diagonalDeltaMm(project, d),
+        role: info ? info.role : 'lock'
+      };
+      if (d.sensorMeta) item.sensorMeta = d.sensorMeta;
+      return item;
+    });
+
+    const trianglesExport = triAnalysis ? triAnalysis.triangles.map((t) => ({
+      id: t.id,
+      nodes: t.nodes,
+      node_ids: t.node_ids,
+      edges_mm: t.edges_mm,
+      angles_deg: t.angles_deg,
+      valid: t.valid,
+      status: t.status
+    })) : [];
+
+    const rigidityExport = triAnalysis ? {
+      status: triAnalysis.rigidity.status,
+      requiredDiagonals: triAnalysis.rigidity.requiredDiagonals,
+      measuredDiagonals: triAnalysis.rigidity.measuredDiagonals,
+      maxDelta_mm: triAnalysis.rigidity.maxDelta_mm,
+      suspectEdgeId: triAnalysis.rigidity.suspectEdgeId
+    } : null;
 
     return {
+      version: '1.7',
       schema_version: '1.7',
-      generator: 'TankSurvey v1.1 (8849 Tank 3)',
+      generator: 'TankSurvey v1.1+ (8849 Tank 3)',
       unit: 'mm',
       exported_at: new Date().toISOString(),
       project: {
@@ -84,6 +127,8 @@
       ceilings: ceilingsMap,
       walls: wallsExport,
       diagonals: diagonalsExport,
+      triangles: trianglesExport,
+      rigidity: rigidityExport,
       closure_info: project.closure_info || null,
       openings: project.openings,
       columns: project.columns,
@@ -112,19 +157,26 @@
     out += dxfPair(9, '$INSUNITS') + dxfPair(70, '4');
     out += dxfPair(0, 'ENDSEC');
 
-    // TABLES - Layers
+    // TABLES - Linetypes + Layers
     out += dxfPair(0, 'SECTION') + dxfPair(2, 'TABLES');
-    out += dxfPair(0, 'TABLE') + dxfPair(2, 'LAYER') + dxfPair(70, '6');
+    out += dxfPair(0, 'TABLE') + dxfPair(2, 'LTYPE') + dxfPair(70, '2');
+    out += dxfPair(0, 'LTYPE') + dxfPair(2, 'CONTINUOUS') + dxfPair(70, '0') + dxfPair(3, 'Solid line') + dxfPair(72, '65') + dxfPair(73, '0') + dxfPair(40, '0.0');
+    out += dxfPair(0, 'LTYPE') + dxfPair(2, 'DASHED') + dxfPair(70, '0') + dxfPair(3, 'Dashed __ __ __') + dxfPair(72, '65') + dxfPair(73, '2') + dxfPair(40, '150.0') + dxfPair(49, '100.0') + dxfPair(49, '-50.0');
+    out += dxfPair(0, 'ENDTAB');
+
+    out += dxfPair(0, 'TABLE') + dxfPair(2, 'LAYER') + dxfPair(70, '8');
     const layers = [
-      ['WALLS', 7],
-      ['OPENINGS', 3],
-      ['COLUMNS', 1],
-      ['DIMENSIONS', 4],
-      ['ROOMS', 2],
-      ['DIAGONALS', 6]
+      ['WALLS', 7, 'CONTINUOUS'],
+      ['OPENINGS', 3, 'CONTINUOUS'],
+      ['COLUMNS', 1, 'CONTINUOUS'],
+      ['DIMENSIONS', 4, 'CONTINUOUS'],
+      ['ROOMS', 2, 'CONTINUOUS'],
+      ['DIAGONALS', 6, 'CONTINUOUS'],
+      ['TRI_MESH', 5, 'DASHED'],
+      ['DIM_ANGLE', 30, 'CONTINUOUS']
     ];
-    for (const [name, color] of layers) {
-      out += dxfPair(0, 'LAYER') + dxfPair(2, name) + dxfPair(70, '0') + dxfPair(62, color) + dxfPair(6, 'CONTINUOUS');
+    for (const [name, color, ltype] of layers) {
+      out += dxfPair(0, 'LAYER') + dxfPair(2, name) + dxfPair(70, '0') + dxfPair(62, color) + dxfPair(6, ltype);
     }
     out += dxfPair(0, 'ENDTAB') + dxfPair(0, 'ENDSEC');
 
@@ -196,7 +248,11 @@
       }
     }
 
-    // Diagonals
+    // Diagonals + TRI_MESH (dashed triangle-forming diagonals)
+    const triAnalysis = (global.TankTriSolver && typeof global.TankTriSolver.analyze === 'function')
+      ? global.TankTriSolver.analyze(project)
+      : null;
+
     for (const dg of project.diagonals || []) {
       const a = global.TankModel.getNode(project, dg.a);
       const b = global.TankModel.getNode(project, dg.b);
@@ -208,6 +264,24 @@
       out += dxfPair(10, ((a.x + b.x) / 2).toFixed(2)) + dxfPair(20, (-(a.y + b.y) / 2).toFixed(2)) + dxfPair(30, '0');
       out += dxfPair(40, '95');
       out += dxfPair(1, 'D ' + dg.measured_mm + ' mm');
+
+      // Also emit dashed triangle mesh edge on TRI_MESH layer
+      out += dxfPair(0, 'LINE') + dxfPair(8, 'TRI_MESH') + dxfPair(6, 'DASHED');
+      out += dxfPair(10, a.x.toFixed(2)) + dxfPair(20, (-a.y).toFixed(2)) + dxfPair(30, '0');
+      out += dxfPair(11, b.x.toFixed(2)) + dxfPair(21, (-b.y).toFixed(2)) + dxfPair(31, '0');
+    }
+
+    // DIM_ANGLE: Locked interior corner angles for direct AutoCAD comparison
+    const cornerAngles = (triAnalysis && triAnalysis.vertexAngles && triAnalysis.vertexAngles.length)
+      ? triAnalysis.vertexAngles
+      : global.TankModel.nodeInteriorAngles(project);
+    for (const ag of cornerAngles) {
+      const ax = ag.x + ag.bisectorX * 260;
+      const ay = -(ag.y + ag.bisectorY * 260);
+      out += dxfPair(0, 'TEXT') + dxfPair(8, 'DIM_ANGLE');
+      out += dxfPair(10, ax.toFixed(2)) + dxfPair(20, ay.toFixed(2)) + dxfPair(30, '0');
+      out += dxfPair(40, '85');
+      out += dxfPair(1, ag.deg.toFixed(1) + ' deg');
     }
 
     // Node labels & sloped ceiling heights

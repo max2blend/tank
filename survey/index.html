@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" id="metaThemeColor" content="#f8fafc" />
-  <title>TankSurvey v1.1 - 8849 Tank 3</title>
+  <title>TankSurvey v1.1+ - 8849 Tank 3</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -60,6 +60,13 @@
     <main class="viewport" id="viewport">
       <!-- 2D Floorplan View -->
       <div class="view-pane active" id="pane2d">
+        <!-- 28px Fixed Top Sensor Guard HUD Strip -->
+        <div class="sensor-strip" id="sensorGuardStrip" role="status" aria-live="polite">
+          <span class="sg-chip offline" id="sgBridgeBadge">🔴 OFFLINE · H-COMP</span>
+          <span class="sg-level green" id="sgAutoLevel"><span class="sg-dot green"></span>P: +0.0° | R: +0.0°</span>
+          <button type="button" class="sg-mag hidden" id="sgMagWarn" title="Nhiễu từ trường - ưu tiên khóa góc bằng đường chéo 3 cạnh">🧭!</button>
+        </div>
+
         <canvas id="canvas2d"></canvas>
 
         <!-- Floating 2D Tool Strip -->
@@ -280,6 +287,8 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="./js/model.js"></script>
+  <script src="./js/sensor-guard.js"></script>
+  <script src="./js/tri-solver.js"></script>
   <script src="./js/export.js"></script>
   <script src="./js/canvas2d.js"></script>
   <script src="./js/view3d.js"></script>

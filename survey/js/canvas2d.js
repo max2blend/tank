@@ -564,6 +564,10 @@
 
       // 1. Rooms fill & area labels
       const rooms = global.TankModel.computeRooms(p);
+      const triAnalysis = (global.TankTriSolver && typeof global.TankTriSolver.analyze === 'function')
+        ? global.TankTriSolver.analyze(p)
+        : null;
+
       for (const r of rooms) {
         const pts = r.node_ids.map((id) => global.TankModel.getNode(p, id)).filter(Boolean);
         if (pts.length < 3) continue;
@@ -585,6 +589,37 @@
         ctx.fillStyle = c.roomName;
         ctx.font = '11px sans-serif';
         ctx.fillText(r.name, sc.x, sc.y - 16);
+      }
+
+      // 1b. 3-Edge Triangle Fill Overlay in Check Mode (opacity 12%)
+      if (state.tool === 'diagonal' && triAnalysis && triAnalysis.triangles.length > 0) {
+        const trisToFill = (triAnalysis.lockTriangles && triAnalysis.lockTriangles.length > 0)
+          ? triAnalysis.lockTriangles
+          : triAnalysis.triangles;
+        ctx.save();
+        for (const tri of trisToFill) {
+          const pts = tri.node_ids.map((nid) => global.TankModel.getNode(p, nid)).filter(Boolean);
+          if (pts.length !== 3) continue;
+          let fillCol = 'rgba(2, 132, 199, 0.12)'; // blue: locked
+          if (!tri.valid || tri.status === 'invalid' || tri.status === 'error') {
+            fillCol = 'rgba(220, 38, 38, 0.12)'; // red: invalid / >30mm
+          } else if (tri.status === 'verified') {
+            fillCol = 'rgba(22, 163, 74, 0.12)'; // green: verified
+          } else if (tri.status === 'minor_warn') {
+            fillCol = 'rgba(217, 119, 6, 0.12)'; // amber: minor_warn
+          }
+          ctx.fillStyle = fillCol;
+          ctx.beginPath();
+          const s0 = worldToScreen(pts[0].x, pts[0].y);
+          const s1 = worldToScreen(pts[1].x, pts[1].y);
+          const s2 = worldToScreen(pts[2].x, pts[2].y);
+          ctx.moveTo(s0.x, s0.y);
+          ctx.lineTo(s1.x, s1.y);
+          ctx.lineTo(s2.x, s2.y);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
       }
 
       // 2. Diagonals (measured & active pending pair)
@@ -637,6 +672,37 @@
           ctx.lineTo(sb.x, sb.y);
           ctx.stroke();
         }
+      } else if (state.tool === 'diagonal' && !state.diagPickA && triAnalysis && triAnalysis.nextSuggestion) {
+        const sug = triAnalysis.nextSuggestion;
+        const nA = global.TankModel.getNode(p, sug.a);
+        const nB = global.TankModel.getNode(p, sug.b);
+        if (nA && nB) {
+          const sa = worldToScreen(nA.x, nA.y);
+          const sb = worldToScreen(nB.x, nB.y);
+          ctx.strokeStyle = c.diagPending;
+          ctx.globalAlpha = 0.65;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([3, 5]);
+          ctx.beginPath();
+          ctx.moveTo(sa.x, sa.y);
+          ctx.lineTo(sb.x, sb.y);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.setLineDash([]);
+          const mx = (sa.x + sb.x) / 2;
+          const my = (sa.y + sb.y) / 2;
+          const txt = `Gợi ý ${sug.labelA}↔${sug.labelB}`;
+          ctx.font = '700 10px sans-serif';
+          const tw = ctx.measureText(txt).width + 10;
+          ctx.fillStyle = c.labelBg;
+          ctx.fillRect(mx - tw / 2, my - 9, tw, 17);
+          ctx.strokeStyle = c.diagPending;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(mx - tw / 2, my - 9, tw, 17);
+          ctx.fillStyle = c.diagPending;
+          ctx.textAlign = 'center';
+          ctx.fillText(txt, mx, my + 3);
+        }
       }
       ctx.restore();
 
@@ -670,18 +736,29 @@
         }
       }
 
-      // 4. Walls
+      // 4. Walls (highlight quality:'warn' or suspect edges during minor_warn/error)
+      const suspectIds = new Set(
+        (triAnalysis && triAnalysis.rigidity && Array.isArray(triAnalysis.rigidity.suspectEdges))
+          ? triAnalysis.rigidity.suspectEdges.map((s) => s.id)
+          : []
+      );
+      const showWarnHighlight = Boolean(
+        triAnalysis && triAnalysis.rigidity &&
+        (triAnalysis.rigidity.status === 'minor_warn' || triAnalysis.rigidity.status === 'error')
+      );
+
       for (const wall of p.walls) {
         const ep = global.TankModel.wallEndpoints(p, wall);
         if (!ep) continue;
         const sa = worldToScreen(ep.a.x, ep.a.y);
         const sb = worldToScreen(ep.b.x, ep.b.y);
         const isSel = state.selected && state.selected.type === 'wall' && state.selected.id === wall.id;
+        const isWarnWall = showWarnHighlight && ((wall.sensorMeta && wall.sensorMeta.quality === 'warn') || suspectIds.has(wall.id));
         const thickPx = Math.max(4, (wall.thickness_mm || 110) * state.scale);
 
         ctx.lineCap = 'round';
-        ctx.lineWidth = thickPx;
-        ctx.strokeStyle = isSel ? c.wallSel : c.wall;
+        ctx.lineWidth = isWarnWall ? thickPx + 2 : thickPx;
+        ctx.strokeStyle = isSel ? c.wallSel : isWarnWall ? (triAnalysis.rigidity.status === 'error' ? c.diagWarn : c.angleSkew) : c.wall;
 
         ctx.beginPath();
         if (wall.sagitta_mm && Math.abs(wall.sagitta_mm) >= 5) {
@@ -717,8 +794,10 @@
         ctx.fillText(labelText, mx, my + 3);
       }
 
-      // 5. Interior corner angles (deg)
-      const angles = global.TankModel.nodeInteriorAngles(p);
+      // 5. Interior corner angles (deg) - prefer 3-edge triangle angles when locked
+      const angles = (triAnalysis && triAnalysis.vertexAngles && triAnalysis.vertexAngles.length)
+        ? triAnalysis.vertexAngles
+        : global.TankModel.nodeInteriorAngles(p);
       ctx.font = '700 10px ui-monospace, monospace';
       ctx.textAlign = 'center';
       for (const ag of angles) {
